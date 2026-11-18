@@ -1,0 +1,34 @@
+{
+  "cli": {
+    "appVersionSource": "remote"
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "ascAppId": "6834712740"
+      }
+    }
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_TAP_TO_PAY_ENABLED": "false"
+      }
+    },
+    "development-tap-to-pay": {
+      "extends": "development",
+      "env": {
+        "EXPO_PUBLIC_TAP_TO_PAY_ENABLED": "true"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "distribution": "store",
+      "env": {
+        "EXPO_PUBLIC_TAP_TO_PAY_ENABLED": "false"
+      }
+    }
+  }
+}

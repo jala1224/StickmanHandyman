@@ -1,0 +1,70 @@
+import type { Session } from './models.ts';
+import type { AppStateStatus } from 'react-native';
+
+type AppStateSource = {
+  currentState: string | null | undefined;
+  addEventListener(type: 'change', listener: (state: AppStateStatus) => void): { remove(): void };
+};
+
+export function waitForBiometricPromptReturn(appState: AppStateSource, timeoutMs = 5000): Promise<boolean> {
+  if (appState.currentState === 'active') return Promise.resolve(true);
+  // A successful Keychain read can return before React Native reports the foreground.
+  return new Promise(resolve => {
+    const subscription = appState.addEventListener('change', state => {
+      if (state === 'active') finish(true);
+    });
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    function finish(active: boolean) {
+      clearTimeout(timer);
+      subscription.remove();
+      resolve(active);
+    }
+  });
+}
+
+export function trackBiometricForeground(appState: AppStateSource) {
+  let interrupted = appState.currentState === 'background';
+  let finishWaiting: ((active: boolean) => void) | undefined;
+  const isActive = () => !interrupted && appState.currentState === 'active';
+  const subscription = appState.addEventListener('change', state => {
+    if (state === 'background') interrupted = true;
+    if (interrupted || state === 'active') finishWaiting?.(isActive());
+  });
+  return {
+    isActive,
+    waitForActive(timeoutMs = 2000): Promise<boolean> {
+      if (isActive()) return Promise.resolve(true);
+      if (interrupted || appState.currentState !== 'inactive') return Promise.resolve(false);
+      // iOS may resolve biometric authentication before dismissing its system prompt.
+      return new Promise(resolve => {
+        const timer = setTimeout(() => finishWaiting?.(false), timeoutMs);
+        finishWaiting = active => {
+          clearTimeout(timer);
+          finishWaiting = undefined;
+          resolve(active);
+        };
+      });
+    },
+    dispose() {
+      finishWaiting?.(false);
+      subscription.remove();
+    },
+  };
+}
+
+export function readSession(stored: string, origin: string, now = Date.now()): Session | null {
+  let value: unknown;
+  try { value = JSON.parse(stored); }
+  catch { throw new Error('The saved session is damaged. Sign in again.'); }
+  if (!value || typeof value !== 'object'
+    || !('token' in value) || typeof value.token !== 'string' || !value.token
+    || !('expiresAt' in value) || typeof value.expiresAt !== 'number' || !Number.isFinite(value.expiresAt)
+    || !('origin' in value) || value.origin !== origin
+    || !('admin' in value) || !value.admin || typeof value.admin !== 'object'
+    || !('id' in value.admin) || typeof value.admin.id !== 'string'
+    || !('email' in value.admin) || typeof value.admin.email !== 'string') {
+    throw new Error('The saved session is invalid. Sign in again.');
+  }
+  if (value.expiresAt <= now) return null;
+  return { token: value.token, expiresAt: value.expiresAt, origin, admin: { id: value.admin.id, email: value.admin.email } };
+}

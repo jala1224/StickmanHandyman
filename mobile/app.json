@@ -1,0 +1,64 @@
+{
+  "expo": {
+    "name": "Stickman Handyman Admin",
+    "slug": "stickman-handyman-admin",
+    "scheme": "stickmanhandyman",
+    "version": "0.1.0",
+    "platforms": [
+      "ios"
+    ],
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.stickmanhandyman.admin",
+      "entitlements": {},
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "plugins": [
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Use Face ID to unlock your Stickman Handyman admin session."
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Use Face ID to unlock your Stickman Handyman admin session."
+        }
+      ],
+      "expo-sharing",
+      "expo-font",
+      "expo-image",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Select project photos to publish in your Stickman Handyman gallery.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      "expo-router",
+      [
+        "@stripe/stripe-terminal-react-native",
+        {
+          "locationWhenInUsePermission": "Your location is required to accept in-person payments with Stripe."
+        }
+      ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "9c80d894-c2a8-40e8-8b52-ab44f44b4ff1"
+      }
+    }
+  }
+}
