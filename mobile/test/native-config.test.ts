@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+test('native splash and in-app loading screen use the same bundled logo', () => {
+  const config = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8'));
+  const splash = config.expo.plugins.find((plugin: unknown) => Array.isArray(plugin) && plugin[0] === 'expo-splash-screen');
+  assert.ok(splash);
+  assert.equal(splash[1].image, './assets/logo.png');
+  assert.ok(existsSync(path.join(root, splash[1].image)));
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /showLoadingScreen\(starting, locked, autoUnlockPending, unlockRunning\.current\)[\s\S]*?require\('\.\/assets\/logo\.png'\)/);
+});
 
 test('vector icons have their required font native dependency and config plugin', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));

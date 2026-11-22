@@ -36,7 +36,7 @@ for (const name of htmlFiles) {
   const scripts = [];
   for (const match of html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)=["']([^"']+)["'][^>]*>/gi)) {
     const reference = match[1].split('?')[0].split('#')[0];
-    if (/^(?:https?:)?\/\//.test(reference) || !/\.(?:css|js)$/.test(reference)) continue;
+    if (/^(?:https?:)?\/\//.test(reference) || !/\.(?:css|js|png)$/.test(reference)) continue;
     const target = path.resolve(root, reference);
     assert.ok(target.startsWith(root), `Invalid asset path in ${name}`);
     assert.ok(existsSync(target), `${name} references missing ${reference}`);
@@ -55,6 +55,18 @@ for (const file of sources) runNode(['--check', file]);
 const deploy = readFileSync(path.join(root, 'deploy-to-s3.ps1'), 'utf8');
 assert.ok(deploy.includes("'css/*.css'"), 'CSS deployment allowlist is missing');
 assert.ok(deploy.includes("'js/*'"), 'JavaScript deployment allowlist is missing');
+assert.ok(deploy.includes("'robots.txt'"), 'Robots deployment allowlist is missing');
+assert.ok(deploy.includes("'sitemap.xml'"), 'Sitemap deployment allowlist is missing');
+assert.ok(existsSync(path.join(root, 'images/favicon.png')), 'Google favicon is missing');
+const sitemap = readFileSync(path.join(root, 'sitemap.xml'), 'utf8');
+assert.match(sitemap, /https:\/\/stickman-handyman\.com\/gallery\.html/);
+assert.match(sitemap, /https:\/\/stickman-handyman\.com\/maintenance-packages\.html/);
+const home = readFileSync(path.join(root, 'home.html'), 'utf8');
+assert.match(home, /<link rel="icon"[^>]+images\/favicon\.png/);
+assert.match(home, /application\/ld\+json/);
+assert.match(home, /"@type": "Organization"/);
+assert.match(home, /"areaServed":/);
+assert.match(home, /"telephone": "\+1-720-592-4438"/);
 console.log(`PASS: ${htmlFiles.length} HTML pages, ${referenceCount} local asset references, and ${sources.length} JavaScript files.`);
 
 if (process.argv.includes('--test')) {

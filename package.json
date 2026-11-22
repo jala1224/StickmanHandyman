@@ -7,6 +7,9 @@
     "dev:frontend": "node scripts/serve.mjs",
     "check": "node scripts/check.mjs",
     "test": "node --test backend/test/*.test.js",
-    "verify": "node scripts/check.mjs --test"
+    "verify": "node scripts/check.mjs --test",
+    "mobile:start": "npm --prefix mobile start",
+    "mobile:check": "npm --prefix mobile run typecheck",
+    "mobile:test": "npm --prefix mobile test"
   }
 }

@@ -1226,6 +1226,66 @@ test('mobile API sessions expose expiry and support role-separated idempotent lo
   }
 });
 
+test('biometric credentials survive reloads, renew after use, and expire or revoke', async (context) => {
+  const moduleUrl = pathToFileURL(path.join(isolatedBackend, 'src/services/biometricCredentials.js')).href;
+  const credentials = await import(moduleUrl);
+  const admin = { id: 'biometric-admin', email: 'biometric@example.test', password: 'first-password' };
+  const getAdmin = email => email === admin.email ? admin : null;
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.now();
+  context.mock.method(Date, 'now', () => now);
+  const token = credentials.issueBiometricCredential(admin);
+  const data = readFileSync(path.join(isolatedBackend, 'data/admin-biometric-credentials.json'), 'utf8');
+  assert.ok(!data.includes(token));
+  assert.ok(!data.includes(admin.password));
+  const restarted = await import(`${moduleUrl}?restart-test`);
+  now += 29 * day;
+  assert.equal(restarted.redeemBiometricCredential(token, getAdmin), admin);
+  now += 29 * day;
+  assert.equal(restarted.redeemBiometricCredential(token, getAdmin), admin);
+  now += 30 * day;
+  assert.equal(restarted.redeemBiometricCredential(token, getAdmin), null);
+  const changedPasswordToken = restarted.issueBiometricCredential(admin);
+  admin.password = 'changed-password';
+  assert.equal(restarted.redeemBiometricCredential(changedPasswordToken, getAdmin), null);
+  admin.password = 'first-password';
+  assert.equal(restarted.redeemBiometricCredential(changedPasswordToken, getAdmin), null);
+  const revokedToken = restarted.issueBiometricCredential(admin);
+  restarted.revokeBiometricCredential(revokedToken);
+  assert.equal(restarted.redeemBiometricCredential(revokedToken, getAdmin), null);
+});
+
+test('biometric enrollment requires an admin session and refresh issues a normal session', async () => {
+  const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
+  const { authRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/auth.js')));
+  const { config } = await import(pathToFileURL(path.join(isolatedBackend, 'src/config.js')));
+  const app = express();
+  app.use(express.json());
+  app.use('/auth', authRouter);
+  const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}/auth`;
+    const call = (path, token) => fetch(`${origin}${path}`, { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    assert.equal((await call('/biometric/enroll')).status, 401);
+    const admin = store.getAdminUserByEmail(config.adminBootstrapEmail);
+    const session = store.issueAdminSession(admin);
+    const enrolled = await call('/biometric/enroll', session.token);
+    assert.equal(enrolled.status, 200);
+    const { token } = await enrolled.json();
+    assert.equal((await call('/biometric/refresh', session.token)).status, 401);
+    const refreshed = await call('/biometric/refresh', token);
+    assert.equal(refreshed.status, 200);
+    const renewed = await refreshed.json();
+    assert.equal(renewed.admin.id, admin.id);
+    assert.ok(store.verifyAdminSession(renewed.token));
+    assert.equal((await call('/biometric/revoke', token)).status, 204);
+    assert.equal((await call('/biometric/refresh', token)).status, 401);
+    assert.equal((await call('/biometric/revoke', token)).status, 204);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('Stripe signed webhooks confirm payments only after validating amounts and preserve successful state', async () => {
   const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
   const { default: Stripe } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/stripe/esm/stripe.esm.node.js')));

@@ -113,7 +113,7 @@ function hoursPayload(entries: HoursDraft[]): ContractorHours[] {
   });
 }
 type ItemDraft = { type: LineItem['type']; description: string; quantity: string; amount: string };
-export function InvoiceEditor({ invoice, snapshot, ...props }: FormProps & { invoice?: Invoice; snapshot: Snapshot }) {
+export function InvoiceEditor({ invoice, snapshot, locked, ...props }: FormProps & { invoice?: Invoice; snapshot: Snapshot; locked: boolean }) {
   const [clientId, setClientId] = useState(invoice ? accountId(invoice) : '');
   const client = snapshot.clients.find(item => item.id === clientId);
   const [address, setAddress] = useState(invoice?.serviceAddress || client?.address || '');
@@ -156,7 +156,7 @@ export function InvoiceEditor({ invoice, snapshot, ...props }: FormProps & { inv
   catch (failure) { pricingInputError = failure instanceof Error ? failure.message : 'Check the invoice fields to calculate its total.'; }
   const requestPricing = useEffectEvent((draft: string) => props.request<{ pricing: Pricing }>('/api/invoices/contract-pricing-preview', { method: 'POST', body: JSON.parse(draft) }));
   useEffect(() => {
-    if (!pricingDraft) return;
+    if (locked || !pricingDraft) return;
     let active = true;
     const timer = setTimeout(() => {
       void requestPricing(pricingDraft).then(({ pricing }) => {
@@ -166,7 +166,7 @@ export function InvoiceEditor({ invoice, snapshot, ...props }: FormProps & { inv
       });
     }, 250);
     return () => { active = false; clearTimeout(timer); };
-  }, [pricingDraft]);
+  }, [pricingDraft, locked]);
   const currentPreview = preview?.draft === pricingDraft ? preview : null;
   const pricing = currentPreview?.pricing;
   const checking = pricingDraft !== null && !currentPreview;

@@ -31,6 +31,8 @@ try {
 
     $requiredPaths = @(
         'home.html',
+        'robots.txt',
+        'sitemap.xml',
         'gallery.html',
         'contact.html',
         'portal.html',
@@ -66,6 +68,8 @@ try {
     $includeArgs = @(
         '--exclude', '*',
         '--include', 'home.html',
+        '--include', 'robots.txt',
+        '--include', 'sitemap.xml',
         '--include', 'gallery.html',
         '--include', 'contact.html',
         '--include', 'portal.html',

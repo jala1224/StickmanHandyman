@@ -36,15 +36,16 @@ Why this structure:
 The authoritative frontend allowlist is in `deploy-to-s3.ps1`. It includes:
 
 1. `home.html`
-2. `gallery.html`
-3. `contact.html`
-4. `portal.html`, `admin.html`, and `portal-*.html`
-5. `portal-shared.js`
-6. `maintenance-packages.html`
-7. `nav.html` and `footer.html`
-8. `styles.css` and `load-components.js`
-9. `projects.json`
-10. `css/`, `js/` (including `js/admin/`), `images/`, `invoice_template/`, and `fonts/`
+2. `robots.txt` and `sitemap.xml`
+3. `gallery.html`
+4. `contact.html`
+5. `portal.html`, `admin.html`, and `portal-*.html`
+6. `portal-shared.js`
+7. `maintenance-packages.html`
+8. `nav.html` and `footer.html`
+9. `styles.css` and `load-components.js`
+10. `projects.json`
+11. `css/`, `js/` (including `js/admin/`), `images/`, `invoice_template/`, and `fonts/`
 
 Do not deploy these folders and files:
 
@@ -56,6 +57,55 @@ Do not deploy these folders and files:
 6. `README.md` - repository documentation only
 7. `backend/` - released separately to EC2, never uploaded to the frontend bucket
 8. `.env` files, SSH private keys, and generated PDFs in `Invoices/`
+
+Projects submitted from the Admin Gallery are published immediately by the API. The backend stores their compressed JPEGs and gallery index under `backend/data/gallery/`; they are not added to the S3 frontend bucket. The backend release process backs up `backend/data/`, so these uploads remain separate from application code releases. Publish the backend and matching frontend changes together once to enable the workflow; future gallery submissions do not require an S3 deployment.
+
+Admin-published projects appear newest first, followed by original projects in
+their existing manifest order. Editing photos preserves the project's initial
+publication date and does not move it ahead of newer projects.
+
+Public full-size photos use the upload/import pipeline's maximum width of 1600
+pixels and JPEG quality 75. Keep private originals before optimizing legacy
+photos. The gallery warms only the first photo of visible projects after their
+covers load, with at most two speculative requests; hover, touch, and keyboard
+focus prioritize the selected project, and navigation warms adjacent photos.
+Speculative loading is disabled when the browser reports data-saving or 2G connections.
+Optimized static photos use one-hour public caching. When replacing them, bump
+the gallery's image/script versions and invalidate the changed CloudFront paths.
+
+Gallery uploads and generated covers are re-encoded without EXIF/GPS, XMP, or
+IPTC metadata. The manual `add_project.ps1` importer also auto-orients and strips
+metadata; failed compression must not fall back to copying raw source images.
+Keep private originals in `projects_input/`, never publish that directory.
+Legacy public JPEG/PNG metadata can be removed without re-encoding their pixel
+data; preserve color-profile/rendering chunks and verify decoded pixels before
+replacing the images. Replace both S3 frontend images and matching EC2 site
+images, since the API also serves static site assets. Keep metadata-bearing
+backups in private, excluded release storage. Invalidate the changed CloudFront
+image paths afterward.
+
+The Admin Gallery displays the new-project card on the left and current projects on the right (stacked on smaller screens). Click a current project to expand its photos. Drag photos directly to reorder them; a floating photo follows the pointer and sits above your finger on touchscreens. Drag into the trash area to delete, and drop files into the upload area or click it to add photos. Focused photos also support arrow keys to reorder and Delete to remove. Save Changes publishes the edit; collapsing or switching projects asks before discarding unsaved changes. The first photo supplies the center-cropped 320 x 220 cover. Every save uses new asset URLs so cached covers cannot retain the previous image; at least one photo must remain. Original static projects are editable too: their first edit creates a backend-managed override without changing the original `projects.json` or S3 images. The original manifest and images are read locally when present, or downloaded from the fixed production website if the API host does not contain them. Keep the originals deployed for projects that have not been edited.
+
+The mobile admin Gallery uses these same endpoints for photo-library uploads and edits, including the previous preview URL for conflict detection. Release the API routes before using Gallery in the mobile app; no separate mobile storage or compression pipeline is needed.
+
+Both expanded project editors include **Delete Project**, with confirmation.
+`DELETE /api/gallery/projects/:id` requires admin authentication and a JSON
+`preview` matching the version opened in the editor. Deletion removes the project
+from the shared gallery and removes its managed photo directory. Persistent
+tombstones in the gallery index prevent original projects from reappearing after
+a restart or code release; original S3/source images remain untouched. Tombstones
+also allow interrupted photo cleanup to be retried safely. Deleted titles can be
+used for new projects. There is no restore control; existing release backups and
+previously cached images are not erased by this operation.
+
+Public gallery image responses explicitly allow cross-origin embedding so images
+hosted on the API subdomain can appear on the website. Other API responses retain
+Helmet's default resource policy. Website image URLs include a fixed version
+query to bypass immutable responses cached before this policy was corrected.
+
+Set nginx `client_max_body_size` to `41m` in the active API server block, including
+the HTTPS block managed by Certbot. This permits the 40 MiB gallery photo limit
+plus multipart overhead; the API still enforces the per-photo and total limits.
 
 ## AWS setup steps
 

@@ -1,5 +1,7 @@
 # PowerShell script to add projects from folders in projects_input with automatic image compression and HEIC conversion
 
+$ErrorActionPreference = 'Stop'
+
 # Load .NET assembly for image processing
 Add-Type -AssemblyName System.Drawing
 
@@ -31,13 +33,14 @@ function Convert-HeicToJpg {
     )
     
     try {
-        & $MagickPath convert "$HeicPath" "$OutputPath"
+        & $MagickPath "$HeicPath" -auto-orient -colorspace sRGB -strip -resize '1600x>' -quality 75 "$OutputPath"
+        if ($LASTEXITCODE -ne 0) { throw "Image conversion failed; no unsanitized photo will be published." }
         Write-Host "Converted: $(Split-Path $HeicPath -Leaf) → $(Split-Path $OutputPath -Leaf)"
         return $true
     }
     catch {
         Write-Host "Error converting HEIC file: $_"
-        return $false
+        throw
     }
 }
 
@@ -46,43 +49,19 @@ function Compress-Image {
     param(
         [string]$ImagePath,
         [string]$OutputPath,
+        [string]$MagickPath,
         [int]$Quality = 80,
         [int]$MaxWidth = 1200
     )
     
     try {
-        $image = [System.Drawing.Image]::FromFile($ImagePath)
-        
-        # Resize if too wide
-        if ($image.Width -gt $MaxWidth) {
-            $newHeight = [int]($image.Height * ($MaxWidth / $image.Width))
-            $resizedImage = New-Object System.Drawing.Bitmap($MaxWidth, $newHeight)
-            $graphics = [System.Drawing.Graphics]::FromImage($resizedImage)
-            $graphics.DrawImage($image, 0, 0, $MaxWidth, $newHeight)
-            $graphics.Dispose()
-            $image.Dispose()
-            $image = $resizedImage
-        }
-        
-        # Set compression quality for JPG
-        $encoderParameter = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, $Quality)
-        $encoderParameters = New-Object System.Drawing.Imaging.EncoderParameters(1)
-        $encoderParameters.Param[0] = $encoderParameter
-        
-        $jpgCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
-        
-        if ($OutputPath.ToLower().EndsWith('.jpg') -or $OutputPath.ToLower().EndsWith('.jpeg')) {
-            $image.Save($OutputPath, $jpgCodec, $encoderParameters)
-        } else {
-            $image.Save($OutputPath)
-        }
-        
-        $image.Dispose()
+        & $MagickPath "$ImagePath" -auto-orient -colorspace sRGB -strip -resize "${MaxWidth}x>" -quality $Quality "$OutputPath"
+        if ($LASTEXITCODE -ne 0) { throw "Image compression failed; no unsanitized photo will be published." }
         Write-Host "Compressed: $(Split-Path $OutputPath -Leaf)"
     }
     catch {
         Write-Host "Error compressing image: $_"
-        Copy-Item $ImagePath $OutputPath -Force
+        throw
     }
 }
 
@@ -224,7 +203,7 @@ foreach ($folder in $projectFolders) {
             $destPath = Join-Path "images" $newName
             
             # Compress image before saving (quality 90 for sharp images)
-            Compress-Image -ImagePath $image.FullName -OutputPath $destPath -Quality 75 -MaxWidth 1600
+            Compress-Image -ImagePath $image.FullName -OutputPath $destPath -MagickPath $magickPath -Quality 75 -MaxWidth 1600
             $images += $newName
         }
     }

@@ -20,6 +20,15 @@
     },
     "plugins": [
       [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#ffffff",
+          "image": "./assets/logo.png",
+          "imageWidth": 200,
+          "resizeMode": "contain"
+        }
+      ],
+      [
         "expo-secure-store",
         {
           "faceIDPermission": "Use Face ID to unlock your Stickman Handyman admin session."

@@ -1,8 +1,9 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import { ActivityIndicator, Alert, AppState, NativeModules, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Keyboard, NativeModules, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { Image } from 'expo-image';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import Constants from 'expo-constants';
@@ -14,7 +15,7 @@ import { Slot, usePathname } from 'expo-router';
 import { ApiError, assertStripePaymentUrl, createApi, isPayable } from './src/api';
 import type { RequestOptions } from './src/api';
 import type { Client, Contract, ContractorRecords, Invoice, Session, Snapshot, Summary } from './src/models';
-import { readSession, trackBiometricForeground, waitForBiometricPromptReturn } from './src/session';
+import { readBiometricCredential, readSession, showLoadingScreen, trackBiometricForeground, waitForBiometricPromptReturn } from './src/session';
 import AdminWorkspace from './src/admin-workspace';
 import { adminSections, invoicePdfDownloadName, pdfShareFilename } from './src/admin-data';
 
@@ -55,6 +56,7 @@ function useAdminContent() {
   const [autoUnlockPending, setAutoUnlockPending] = useState(false);
   const [unlockFailed, setUnlockFailed] = useState(false);
   const unlockRunning = useRef(false);
+  const biometricTokenRef = useRef<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -66,16 +68,30 @@ function useAdminContent() {
   const tab = adminSections.find(item => item.id === section)?.id || 'overview';
 
   function acceptSession(value: Session | null) { sessionRef.current = value; setSession(value); }
-  function lock(value: boolean) { lockedRef.current = value; setLocked(value); }
+  function lock(value: boolean) { if (value) Keyboard.dismiss(); lockedRef.current = value; setLocked(value); }
   async function clearSession() {
     refreshSequence.current += 1;
     setAutoUnlockPending(false);
+    biometricTokenRef.current = null;
     acceptSession(null); setSnapshot(null); setPassword('');
     if (biometricEnabled) lock(true);
     await SecureStore.deleteItemAsync(SESSION_KEY);
     await SecureStore.deleteItemAsync(BIOMETRIC_SESSION_KEY, biometricOptions);
     await SecureStore.deleteItemAsync(BIOMETRIC_ENABLED_KEY);
     lock(false); setBiometricEnabled(false);
+  }
+  async function expireSession() {
+    refreshSequence.current += 1;
+    biometricTokenRef.current = null;
+    sessionRef.current = null;
+    setPassword('');
+    if (!biometricEnabled) { setSession(null); setSnapshot(null); }
+    if (biometricEnabled) {
+      if (!lockedRef.current) setAutoUnlockPending(true);
+      lock(true);
+    }
+    else lock(false);
+    await SecureStore.deleteItemAsync(SESSION_KEY);
   }
   useEffect(() => {
     void (async () => {
@@ -104,7 +120,7 @@ function useAdminContent() {
   async function authenticated<Result>(path: string, options: RequestOptions = {}) {
     if (lockedRef.current) throw new Error('Unlock the app before continuing.');
     const active = sessionRef.current;
-    if (!active || active.expiresAt <= Date.now()) { await clearSession(); throw new ApiError('Your session expired. Sign in again.', 401); }
+    if (!active || active.expiresAt <= Date.now()) { await expireSession(); throw new ApiError('Your session expired. Unlock or sign in again.', 401); }
     try {
       const result = await request<Result>(path, active.token, options);
       if (lockedRef.current || sessionRef.current?.token !== active.token || active.expiresAt <= Date.now()) {
@@ -113,7 +129,7 @@ function useAdminContent() {
       return result;
     }
     catch (failure) {
-      if (failure instanceof ApiError && failure.status === 401 && sessionRef.current?.token === active.token) await clearSession();
+      if (failure instanceof ApiError && failure.status === 401 && sessionRef.current?.token === active.token) await expireSession();
       throw failure;
     }
   }
@@ -134,7 +150,7 @@ function useAdminContent() {
     finally { if (sequence === refreshSequence.current) setRefreshing(false); }
   }
   const refreshOnSession = useEffectEvent(refresh);
-  const clearOnExpiry = useEffectEvent(clearSession);
+  const clearOnExpiry = useEffectEvent(expireSession);
   useEffect(() => {
     if (!session) return;
     void refreshOnSession();
@@ -146,6 +162,7 @@ function useAdminContent() {
     const subscription = AppState.addEventListener('change', state => {
       setForegroundActive(state === 'active');
       if (biometricEnabled && state === 'background') {
+        biometricTokenRef.current = null;
         lock(true);
         if (!unlockRunning.current) setAutoUnlockPending(true);
       }
@@ -157,7 +174,7 @@ function useAdminContent() {
   async function enableBiometrics() {
     const active = sessionRef.current;
     if (!active) return;
-    const foreground = trackBiometricForeground(AppState);
+    let foreground: ReturnType<typeof trackBiometricForeground> | undefined;
     setBusy(true); setError('');
     try {
       if (isExpoGo) throw new Error('Face ID requires an installed native development build, not Expo Go.');
@@ -167,15 +184,28 @@ function useAdminContent() {
       const result = await LocalAuthentication.authenticateAsync({ promptMessage: 'Enable biometric unlock', disableDeviceFallback: true });
       if (!result.success) throw new Error(`Biometric setup was not completed (${result.error}).`);
       if (sessionRef.current?.token !== active.token || active.expiresAt <= Date.now()) throw new Error('Sign in again before enabling biometric unlock.');
-      await SecureStore.setItemAsync(BIOMETRIC_SESSION_KEY, JSON.stringify(active), biometricOptions);
-      await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, 'true');
+      if (!await waitForBiometricPromptReturn(AppState) || AppState.currentState !== 'active') throw new Error('Keep the app open and try enabling Face ID again.');
+      foreground = trackBiometricForeground(AppState);
+      const credential = await request<{ token: string }>('/api/auth/biometric/enroll', active.token, { method: 'POST' });
+      try {
+        if (!foreground.isActive() || sessionRef.current?.token !== active.token || active.expiresAt <= Date.now()) {
+          throw new Error('Keep the app open and try enabling Face ID again.');
+        }
+        await SecureStore.setItemAsync(BIOMETRIC_SESSION_KEY, JSON.stringify({ kind: 'biometric', token: credential.token, origin: API_ORIGIN }), biometricOptions);
+        await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, 'true');
+      } catch (failure) {
+        try { await request('/api/auth/biometric/revoke', credential.token, { method: 'POST' }); }
+        catch { throw new Error('Face ID setup failed and the new credential could not be revoked. Sign in again and contact support.'); }
+        throw failure;
+      }
+      biometricTokenRef.current = credential.token;
       setBiometricEnabled(true);
       try { await SecureStore.deleteItemAsync(SESSION_KEY); }
       finally {
-        if (!await foreground.waitForActive() || !foreground.isActive()) lock(true);
+        if (!await foreground.waitForActive() || !foreground.isActive()) { biometricTokenRef.current = null; lock(true); setAutoUnlockPending(true); }
       }
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to enable biometric unlock.'); }
-    finally { foreground.dispose(); setBusy(false); }
+    finally { foreground?.dispose(); setBusy(false); }
   }
 
   async function unlockSession() {
@@ -189,17 +219,42 @@ function useAdminContent() {
       if (isExpoGo) throw new Error('Open the installed native app to use biometric unlock, or sign in with your password.');
       const stored = await SecureStore.getItemAsync(BIOMETRIC_SESSION_KEY, biometricOptions);
       if (!stored) throw new Error('Your saved biometric session is unavailable. Sign in with your password again.');
-      const value = readSession(stored, API_ORIGIN);
-      if (!value) throw new Error('Your session expired. Sign in with your password again.');
+      const credential = readBiometricCredential(stored, API_ORIGIN);
+      const legacy = credential ? null : readSession(stored, API_ORIGIN);
+      if (!credential && !legacy) throw new Error('Your session expired. Sign in with your password again.');
       if (!await waitForBiometricPromptReturn(AppState) || AppState.currentState !== 'active') {
         throw new Error('Keep the app open and try Face ID / Touch ID again.');
       }
       foreground = trackBiometricForeground(AppState);
-      await request('/api/auth/me', value.token);
+      let value: Session;
+      if (credential) {
+        const renewed = await request<Omit<Session, 'origin'>>('/api/auth/biometric/refresh', credential.token, { method: 'POST' });
+        const parsed = readSession(JSON.stringify({ ...renewed, origin: API_ORIGIN }), API_ORIGIN);
+        if (!parsed) throw new Error('The renewed session has expired. Sign in with your password again.');
+        value = parsed;
+      } else {
+        if (!legacy) throw new Error('Your session expired. Sign in with your password again.');
+        await request('/api/auth/me', legacy.token);
+        value = legacy;
+      }
       if (!await foreground.waitForActive() || !foreground.isActive()) {
         throw new Error('Keep the app open and try Face ID / Touch ID again.');
       }
       if (value.expiresAt <= Date.now()) throw new Error('Your session expired. Sign in with your password again.');
+      if (credential) biometricTokenRef.current = credential.token;
+      else {
+        const enrolled = await request<{ token: string }>('/api/auth/biometric/enroll', value.token, { method: 'POST' });
+        try {
+          await SecureStore.setItemAsync(BIOMETRIC_SESSION_KEY, JSON.stringify({ kind: 'biometric', token: enrolled.token, origin: API_ORIGIN }), biometricOptions);
+        } catch (failure) {
+          try { await request('/api/auth/biometric/revoke', enrolled.token, { method: 'POST' }); }
+          catch { throw new Error('Face ID upgrade failed and the new credential could not be revoked. Sign in again and contact support.'); }
+          throw failure;
+        }
+        if (!foreground.isActive()) throw new Error('Keep the app open and try Face ID / Touch ID again.');
+        biometricTokenRef.current = enrolled.token;
+      }
+      if (session && session.admin.id !== value.admin.id) setSnapshot(null);
       lock(false); acceptSession(value);
     } catch (failure) {
       setUnlockFailed(true);
@@ -227,9 +282,13 @@ function useAdminContent() {
   }
   async function signOut() {
     const active = sessionRef.current;
+    const biometricToken = biometricTokenRef.current;
     setBusy(true);
-    try { if (active) await request('/api/auth/logout', active.token, { method: 'POST' }); }
-    catch { Alert.alert('Signed out on this phone', 'The server session will expire automatically.'); }
+    try {
+      if (biometricToken) await request('/api/auth/biometric/revoke', biometricToken, { method: 'POST' });
+      if (active) await request('/api/auth/logout', active.token, { method: 'POST' });
+    }
+    catch { Alert.alert('Signed out on this phone', 'The server could not revoke your session or biometric credential. Change your password to revoke biometric access, or it will expire after 30 days of inactivity.'); }
     finally {
       try { await clearSession(); }
       catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to remove the saved session.'); }
@@ -258,7 +317,7 @@ function useAdminContent() {
       const file = `${directory}${pdfShareFilename(filename)}`;
       if (lockedRef.current || sessionRef.current?.token !== active.token || active.expiresAt <= Date.now()) throw new Error('Unlock the app before downloading this document.');
       const result = await FileSystem.downloadAsync(`${API_ORIGIN}${path}`, file, { headers: { Authorization: `Bearer ${active.token}` } });
-      if (result.status === 401) { if (sessionRef.current?.token === active.token) await clearSession(); throw new Error('Your session expired. Sign in again.'); }
+      if (result.status === 401) { if (sessionRef.current?.token === active.token) await expireSession(); throw new Error('Your session expired. Unlock or sign in again.'); }
       if (result.status !== 200) throw new Error('The document PDF could not be loaded.');
       if (lockedRef.current || sessionRef.current?.token !== active.token || active.expiresAt <= Date.now()) throw new Error('Unlock the app before sharing this document.');
       await Sharing.shareAsync(file, { mimeType: 'application/pdf', UTI: 'com.adobe.pdf' });
@@ -275,7 +334,7 @@ function useAdminContent() {
       httpMethod: 'POST', uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
       headers: { Authorization: `Bearer ${active.token}`, 'Content-Type': 'application/pdf' },
     });
-    if (result.status === 401) { if (sessionRef.current?.token === active.token) await clearSession(); throw new Error('Your session expired. Sign in again.'); }
+    if (result.status === 401) { if (sessionRef.current?.token === active.token) await expireSession(); throw new Error('Your session expired. Unlock or sign in again.'); }
     if (result.status < 200 || result.status >= 300) {
       let message = `PDF upload failed (${result.status}).`;
       try { const payload = JSON.parse(result.body); if (typeof payload.error === 'string') message = payload.error; }
@@ -292,8 +351,12 @@ function useAdminContent() {
   }
 
   const brand = <View><Text style={styles.brandName}>Stickman Handyman</Text><Text style={styles.caption}>ADMIN · {API_ORIGIN === 'https://api.stickman-handyman.com' ? 'LIVE ACCOUNT' : 'TEST ACCOUNT'}</Text></View>;
-  if (starting) return <SafeAreaView style={styles.screen}><ActivityIndicator style={styles.flex} size="large" /></SafeAreaView>;
-  if (locked) return <SafeAreaView style={styles.screen}><View style={styles.login}>
+  let cover: ReactNode = null;
+  if (showLoadingScreen(starting, locked, autoUnlockPending, unlockRunning.current)) {
+    cover = <View style={styles.launch} accessibilityRole="progressbar" accessibilityLabel="Loading Stickman Handyman">
+      <StatusBar style="dark" /><Image source={require('./assets/logo.png')} style={styles.launchLogo} contentFit="contain" />
+    </View>;
+  } else if (locked) cover = <SafeAreaView style={styles.screen}><View style={styles.login}>
     {brand}<Text style={styles.loginTitle}>Unlock admin access</Text>
     <Text style={styles.detail}>{autoUnlockPending || busy ? 'Unlocking with Face ID or Touch ID…' : 'Use Face ID or Touch ID to unlock your saved session.'}</Text>
     {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
@@ -304,7 +367,7 @@ function useAdminContent() {
     }} /></> : null}
     {busy ? <ActivityIndicator style={styles.loading} /> : null}
   </View></SafeAreaView>;
-  if (!session) return <SafeAreaView style={styles.screen}><StatusBar style="dark" /><ScrollView automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" contentContainerStyle={styles.login} keyboardShouldPersistTaps="handled">
+  else if (!session) cover = <SafeAreaView style={styles.screen}><StatusBar style="dark" /><ScrollView automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" contentContainerStyle={styles.login} keyboardShouldPersistTaps="handled">
     {brand}<Text style={styles.loginTitle}>Admin sign in</Text>
     <Text style={styles.label}>Email</Text><TextInput selectionColor="#444" cursorColor="#222" selectionHandleColor="#444" style={styles.input} value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="username" accessibilityLabel="Admin email" />
     <Text style={styles.label}>Password</Text><TextInput selectionColor="#444" cursorColor="#222" selectionHandleColor="#444" style={styles.input} value={password} onChangeText={setPassword} secureTextEntry textContentType="password" autoCapitalize="none" accessibilityLabel="Admin password" />
@@ -312,7 +375,8 @@ function useAdminContent() {
     <Action label={busy ? 'Signing in…' : 'Sign in'} icon="log-in-outline" disabled={busy || !email.trim() || !password} onPress={() => { void signIn(); }} />
   </ScrollView></SafeAreaView>;
 
-  return <><StatusBar style="dark" /><AdminWorkspace snapshot={snapshot} refreshing={refreshing} error={error} section={tab} request={authenticated} apiOrigin={API_ORIGIN} refresh={refresh} operationBusy={busy}
+  return <View style={styles.root}>{session ? <View style={StyleSheet.absoluteFill}><StatusBar style="dark" /><AdminWorkspace key={session.admin.id} snapshot={snapshot} refreshing={refreshing} error={error} section={tab} request={authenticated} apiOrigin={API_ORIGIN} refresh={refresh} operationBusy={busy}
+    locked={locked} lockScreen={locked ? cover : null}
     signOut={() => Alert.alert('Sign out?', session.admin.email, [{ text: 'Cancel', style: 'cancel' }, { text: 'Sign out', onPress: () => { void signOut(); } }])}
     shareDocument={sharePdf} uploadDocument={uploadPdf}
     settings={<><Text style={styles.caption}>{API_ORIGIN === 'https://api.stickman-handyman.com' ? 'LIVE ACCOUNT' : 'TEST ACCOUNT'}</Text>
@@ -325,7 +389,7 @@ function useAdminContent() {
         <TapToPay key={invoice.id} invoice={invoice} request={authenticated} disabled={busy} onBusyChange={setBusy} onPaid={paid => { setSnapshot(previous => previous ? { ...previous, invoices: previous.invoices.map(item => item.id === paid.id ? paid : item) } : previous); void refresh(); }} />
       </Suspense> : tapToPayEnabled && isPayable(invoice) ? <Action label="Tap to Pay on iPhone" icon="card-outline" secondary disabled={busy} onPress={() => Alert.alert('Tap to Pay requires a native build', 'Open the entitled iPhone development build with Tap to Pay enabled and Stripe Terminal configured. Expo Go cannot collect contactless payments. You can share this invoice’s Stripe payment link in the meantime.')} /> : null}
       {busy ? <ActivityIndicator style={styles.loading} /> : null}
-    </>} /></>;
+    </>} /></View> : null}{cover}</View>;
 }
 
 export function AdminScreen() { return useContext(AdminContent); }
@@ -336,7 +400,10 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f6f6f6' }, flex: { flex: 1, minWidth: 0 },
+  root: { flex: 1 },
+  screen: { flex: 1, backgroundColor: '#f6f6f6' },
+  launch: { flex: 1, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  launchLogo: { width: 200, height: 204 },
   brandName: { fontSize: 17, fontWeight: '700', color: '#202020' }, caption: { fontSize: 10, color: '#777', marginTop: 4 },
   login: { flexGrow: 1, padding: 26, justifyContent: 'center' }, loginTitle: { fontSize: 28, fontWeight: '700', marginTop: 40, marginBottom: 24, color: '#202020' },
   label: { fontSize: 13, fontWeight: '600', marginBottom: 8, color: '#444' }, input: { minHeight: 50, backgroundColor: '#fff', borderWidth: 1, borderColor: '#d3d3d3', borderRadius: 6, padding: 12, fontSize: 16, marginBottom: 20, color: '#202020' },

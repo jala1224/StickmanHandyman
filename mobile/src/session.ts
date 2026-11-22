@@ -6,6 +6,24 @@ type AppStateSource = {
   addEventListener(type: 'change', listener: (state: AppStateStatus) => void): { remove(): void };
 };
 
+export type BiometricCredential = { kind: 'biometric'; token: string; origin: string };
+
+export function showLoadingScreen(starting: boolean, locked: boolean, autoUnlockPending: boolean, unlocking: boolean): boolean {
+  return starting || (locked && (autoUnlockPending || unlocking));
+}
+
+export function readBiometricCredential(stored: string, origin: string): BiometricCredential | null {
+  let value: unknown;
+  try { value = JSON.parse(stored); }
+  catch { throw new Error('The saved session is damaged. Sign in again.'); }
+  if (!value || typeof value !== 'object' || !('kind' in value)) return null;
+  if (value.kind !== 'biometric' || !('token' in value) || typeof value.token !== 'string'
+    || !/^[A-Za-z0-9_-]{43}$/.test(value.token) || !('origin' in value) || value.origin !== origin) {
+    throw new Error('The saved biometric credential is invalid. Sign in again.');
+  }
+  return { kind: 'biometric', token: value.token, origin };
+}
+
 export function waitForBiometricPromptReturn(appState: AppStateSource, timeoutMs = 5000): Promise<boolean> {
   if (appState.currentState === 'active') return Promise.resolve(true);
   // A successful Keychain read can return before React Native reports the foreground.

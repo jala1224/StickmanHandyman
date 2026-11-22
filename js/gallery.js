@@ -1,19 +1,85 @@
     // Load projects and create cards with interactive gallery view
-    fetch('projects.json')
-        .then(response => response.json())
-        .then(projects => {
-            const grid = document.getElementById('projects-grid');
-            const preloadedImagePaths = new Set();
+    const apiBase = window.StickmanPortal?.readApiBase() || window.location.origin;
+    const grid = document.getElementById('projects-grid');
 
-            function preloadImage(src) {
-                if (!src || preloadedImagePaths.has(src)) {
+    function getImageUrl(imagePath) {
+        if (imagePath.startsWith('/api/gallery/')) {
+            return `${apiBase}${imagePath}?v=public-gallery-2`;
+        }
+
+        const relativePath = imagePath.replace(/^\/?images\//, '');
+        return `images/${relativePath.split('/').map(encodeURIComponent).join('/')}?v=gallery-speed-2`;
+    }
+
+    fetch(`${apiBase}/api/gallery/projects`)
+        .then(response => {
+            if (!response.ok) {
+                throw new Error(`Gallery request failed (${response.status}).`);
+            }
+            return response.json();
+        })
+        .then(payload => {
+            const projects = payload.projects;
+            if (!Array.isArray(projects)) {
+                throw new Error('Gallery project data is invalid.');
+            }
+            const preloadedImagePaths = new Set();
+            const pendingPreloads = new Map();
+            const preloadQueue = [];
+            const priorities = { low: 0, auto: 1, high: 2 };
+            let activePreloads = 0;
+
+            function canPreload() {
+                const connection = navigator.connection;
+                return !connection?.saveData && !['slow-2g', '2g'].includes(connection?.effectiveType);
+            }
+
+            function runPreloads() {
+                if (!canPreload()) return;
+                preloadQueue.sort((a, b) => priorities[b.priority] - priorities[a.priority]);
+                while (activePreloads < 2 && preloadQueue.length) {
+                    const task = preloadQueue.shift();
+                    const image = new Image();
+                    task.image = image;
+                    activePreloads += 1;
+                    image.decoding = 'async';
+                    image.fetchPriority = task.priority;
+                    const finish = () => {
+                        image.onload = null;
+                        image.onerror = null;
+                        pendingPreloads.delete(task.src);
+                        activePreloads -= 1;
+                        runPreloads();
+                    };
+                    image.onload = finish;
+                    image.onerror = () => {
+                        preloadedImagePaths.delete(task.src);
+                        console.warn('Unable to preload gallery photo:', task.src);
+                        finish();
+                    };
+                    image.src = task.src;
+                }
+            }
+
+            function preloadImage(src, priority = 'low') {
+                if (!src || !canPreload()) {
                     return;
                 }
 
+                const pending = pendingPreloads.get(src);
+                if (pending && priorities[priority] > priorities[pending.priority]) {
+                    pending.priority = priority;
+                    if (pending.image) pending.image.fetchPriority = priority;
+                }
+                if (preloadedImagePaths.has(src)) {
+                    runPreloads();
+                    return;
+                }
                 preloadedImagePaths.add(src);
-                const preloadImg = new Image();
-                preloadImg.decoding = 'async';
-                preloadImg.src = src;
+                const task = { src, priority, image: null };
+                pendingPreloads.set(src, task);
+                preloadQueue.push(task);
+                runPreloads();
             }
 
             function preloadAdjacentProjectImages(projectIdx, imageIdx) {
@@ -30,9 +96,30 @@
                 ]);
 
                 adjacentIndexes.forEach((adjacentIdx) => {
-                    preloadImage(`images/${project.images[adjacentIdx]}`);
+                    preloadImage(getImageUrl(project.images[adjacentIdx]), 'auto');
                 });
             }
+
+            const visibleProjects = canPreload() && 'IntersectionObserver' in window
+                ? new IntersectionObserver(entries => {
+                    entries.forEach(entry => {
+                        if (!entry.isIntersecting) return;
+                        visibleProjects.unobserve(entry.target);
+                        const card = entry.target;
+                        const cover = card.querySelector('img');
+                        const warm = () => {
+                            const preload = () => preloadImage(getImageUrl(projects[Number(card.dataset.index)].images[0]));
+                            if ('requestIdleCallback' in window) {
+                                window.requestIdleCallback(preload, { timeout: 1000 });
+                            } else {
+                                window.setTimeout(preload, 200);
+                            }
+                        };
+                        if (cover.complete && cover.naturalWidth) warm();
+                        else cover.addEventListener('load', warm, { once: true });
+                    });
+                }, { rootMargin: '100px' })
+                : null;
 
             projects.forEach((project, idx) => {
                 const card = document.createElement('div');
@@ -40,9 +127,11 @@
                 card.dataset.index = idx;
 
                 const img = document.createElement('img');
-                img.src = `images/${project.preview || project.images[0]}`;
+                img.src = getImageUrl(project.preview || project.images[0]);
                 img.alt = project.name;
-                img.loading = "lazy";
+                img.loading = idx === 0 ? 'eager' : 'lazy';
+                img.decoding = 'async';
+                img.fetchPriority = idx === 0 ? 'high' : 'auto';
                 // Don't force dimensions - let CSS handle sizing
 
                 const countPill = document.createElement('div');
@@ -55,8 +144,21 @@
                 card.appendChild(countPill);
                 card.appendChild(img);
                 card.appendChild(title);
+                card.tabIndex = 0;
+                card.setAttribute('role', 'button');
+                const warm = () => preloadImage(getImageUrl(project.images[0]), 'high');
+                card.addEventListener('pointerenter', warm);
+                card.addEventListener('pointerdown', warm);
+                card.addEventListener('focus', warm);
+                card.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        openGallery(idx);
+                    }
+                });
                 card.addEventListener('click', () => openGallery(idx));
                 grid.appendChild(card);
+                visibleProjects?.observe(card);
             });
 
             // Modal overlay for gallery view
@@ -68,7 +170,7 @@
                     <button class="close-modal" title="Close">&times;</button>
                     <div class="gallery-image-area">
                         <div class="gallery-count-pill"></div>
-                        <img class="gallery-large-img" src="" alt="" />
+                        <img class="gallery-large-img" alt="" decoding="async" fetchpriority="high" />
                     </div>
                     <div class="gallery-header">
                         <button class="gallery-prev" title="Previous">&#8592;</button>
@@ -144,8 +246,13 @@
             function showGalleryImage() {
                 const project = projects[currentProjectIdx];
                 const imgList = project.images;
-                const currentSrc = `images/${imgList[currentImgIdx]}`;
+                const currentSrc = getImageUrl(imgList[currentImgIdx]);
                 largeImg.onload = updateMobileImageAreaOrientation;
+                largeImg.onerror = () => {
+                    preloadedImagePaths.delete(currentSrc);
+                    console.error('Unable to load gallery photo:', currentSrc);
+                    countPill.textContent = 'Photo unavailable. Reopen this project to retry.';
+                };
                 largeImg.src = currentSrc;
                 largeImg.alt = project.name;
                 modal.querySelector('.gallery-title').textContent = project.name;
@@ -209,4 +316,10 @@
 
             window.addEventListener('resize', updateMobileImageAreaOrientation);
         })
-        .catch(error => console.error('Error loading projects:', error));
+        .catch(error => {
+            console.error('Error loading projects:', error);
+            const message = document.createElement('p');
+            message.className = 'admin-empty';
+            message.textContent = 'The project gallery is temporarily unavailable. Please try again later.';
+            grid.replaceChildren(message);
+        });

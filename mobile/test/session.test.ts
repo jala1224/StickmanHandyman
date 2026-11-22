@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AppStateStatus } from 'react-native';
-import { readSession, trackBiometricForeground, waitForBiometricPromptReturn } from '../src/session.ts';
+import { readBiometricCredential, readSession, showLoadingScreen, trackBiometricForeground, waitForBiometricPromptReturn } from '../src/session.ts';
 
 const origin = 'https://api.example.test';
 const session = { token: 'test-token', origin, expiresAt: 2000, admin: { id: 'admin-test', email: 'admin@example.test' } };
+
+test('loading screen stays visible during startup and biometric unlock, but not recovery or a manual lock', () => {
+  assert.equal(showLoadingScreen(true, false, false, false), true);
+  assert.equal(showLoadingScreen(false, true, true, false), true);
+  assert.equal(showLoadingScreen(false, true, false, true), true);
+  assert.equal(showLoadingScreen(false, true, false, false), false);
+  assert.equal(showLoadingScreen(false, false, false, false), false);
+});
+
+test('biometric credentials are scoped to the API and legacy sessions remain distinguishable', () => {
+  const credential = { kind: 'biometric', token: 'A'.repeat(43), origin };
+  assert.deepEqual(readBiometricCredential(JSON.stringify(credential), origin), credential);
+  assert.equal(readBiometricCredential(JSON.stringify(session), origin), null);
+  assert.throws(() => readBiometricCredential(JSON.stringify(credential), 'https://other.example.test'), /invalid/);
+  assert.throws(() => readBiometricCredential(JSON.stringify({ ...credential, token: 'invalid' }), origin), /invalid/);
+  assert.throws(() => readBiometricCredential('{', origin), /damaged/);
+});
 
 test('biometric restoration accepts only a valid unexpired session for this API', () => {
   assert.deepEqual(readSession(JSON.stringify(session), origin, 1000), session);

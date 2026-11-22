@@ -25,6 +25,13 @@
     let laborContractFilterClientId = '';
     let laborContractFilterStatus = '';
     let laborContractSortValue = 'startDate-desc';
+    let galleryEditingProject = null;
+    let galleryEditingPhotos = [];
+    let galleryDraggingKey = null;
+    let galleryDragPreview = null;
+    let gallerySaving = false;
+    let galleryEditorDirty = false;
+    let galleryProjectCards = new Map();
 
     const $ = (id) => document.getElementById(id);
     const bindIfPresent = (id, eventName, handler) => $(id)?.addEventListener(eventName, handler);
@@ -144,7 +151,7 @@
         document.querySelectorAll('.admin-tab-btn').forEach((button) => {
             button.classList.toggle('active', button.dataset.tab === tab);
         });
-        ['clients', 'invoices', 'contracts', 'labor-contracts', 'contractors'].forEach((name) => {
+        ['clients', 'invoices', 'contracts', 'labor-contracts', 'contractors', 'gallery'].forEach((name) => {
             $(`admin-tab-panel-${name}`).hidden = name !== tab;
         });
 
@@ -280,6 +287,48 @@
         }
     });
     $('new-contractor-btn').addEventListener('click', () => openNewContractorForm());
+    $('gallery-project-photos').addEventListener('change', updateGalleryPhotoSelection);
+    $('form-new-gallery-project').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const title = $('gallery-project-title').value.trim();
+        const files = Array.from($('gallery-project-photos').files || []);
+        const maxFileBytes = 8 * 1024 * 1024;
+        const maxTotalBytes = 40 * 1024 * 1024;
+
+        if (!title || !files.length) {
+            setMsg('msg-gallery-project', 'Enter a project title and choose at least one photo.', true);
+            return;
+        }
+        if (files.length > 10 || files.some((file) => file.size > maxFileBytes)
+            || files.reduce((total, file) => total + file.size, 0) > maxTotalBytes) {
+            setMsg('msg-gallery-project', 'Choose up to 10 photos, each 8 MB or smaller, with a 40 MB total upload limit.', true);
+            return;
+        }
+
+        const submitButton = $('gallery-project-submit');
+        const formData = new FormData();
+        formData.append('title', title);
+        files.forEach((file) => formData.append('photos', file, file.name));
+        submitButton.disabled = true;
+        setMsg('msg-gallery-project', 'Uploading and compressing photos…', false);
+        try {
+            const response = await fetch(`${apiBase}/api/gallery/projects`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${adminToken}` },
+                body: formData,
+            });
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to publish the project.');
+            $('form-new-gallery-project').reset();
+            updateGalleryPhotoSelection();
+            setMsg('msg-gallery-project', `${payload.project.name} is now live in the gallery.`, false);
+            await loadGalleryProjects();
+        } catch (error) {
+            setMsg('msg-gallery-project', error.message || 'Unable to publish the project.', true);
+        } finally {
+            submitButton.disabled = false;
+        }
+    });
     $('add-labor-estimate-row-btn').addEventListener('click', () => addLaborEstimateRow());
     $('add-labor-estimate-material-btn').addEventListener('click', () => addLaborEstimateMaterialItem());
     $('add-labor-estimate-other-btn').addEventListener('click', () => addLaborEstimateOtherItem());
@@ -545,6 +594,341 @@
         }
     });
 
+    function updateGalleryPhotoSelection() {
+        const files = Array.from($('gallery-project-photos').files || []);
+        $('gallery-project-photo-count').textContent = files.length
+            ? `${files.length} photo${files.length === 1 ? '' : 's'} selected.`
+            : 'No photos selected.';
+    }
+
+    async function loadGalleryProjects() {
+        const list = $('gallery-projects-list');
+        const editor = $('gallery-project-editor');
+        try {
+            const response = await fetch(`${apiBase}/api/gallery/projects`);
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to load gallery projects.');
+            if (!Array.isArray(payload.projects)) throw new Error('Gallery project data is invalid.');
+
+            if (list.contains(editor)) list.after(editor);
+            list.replaceChildren();
+            galleryProjectCards = new Map();
+            if (!payload.projects.length) {
+                const empty = document.createElement('div');
+                empty.className = 'admin-empty';
+                empty.textContent = 'No gallery projects yet.';
+                list.appendChild(empty);
+                return true;
+            }
+
+            payload.projects.forEach((project) => {
+                const row = document.createElement('details');
+                row.className = 'admin-gallery-project-row';
+                const summary = document.createElement('summary');
+                const preview = document.createElement('img');
+                preview.src = galleryPhotoUrl(project.preview || project.images[0]);
+                preview.alt = '';
+                preview.loading = 'lazy';
+                const name = document.createElement('h4');
+                name.textContent = project.name;
+                const count = document.createElement('p');
+                const imageCount = Array.isArray(project.images) ? project.images.length : 0;
+                count.textContent = `${imageCount} photo${imageCount === 1 ? '' : 's'}`;
+                summary.append(preview, name, count);
+                row.appendChild(summary);
+                summary.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    if (gallerySaving) return;
+                    if (galleryEditorDirty && !window.confirm('Discard unsaved photo changes?')) return;
+                    if (galleryEditingProject?.id === project.id) closeGalleryEditor();
+                    else openGalleryEditor(project);
+                });
+                galleryProjectCards.set(project.id, { row, project });
+                list.appendChild(row);
+            });
+            if (galleryEditingProject) {
+                const selected = galleryProjectCards.get(galleryEditingProject.id);
+                if (selected) {
+                    selected.row.open = true;
+                    selected.row.appendChild(editor);
+                } else {
+                    closeGalleryEditor();
+                }
+            }
+            return true;
+        } catch (error) {
+            console.error('Unable to load gallery projects:', error);
+            if (list.contains(editor)) list.after(editor);
+            list.replaceChildren();
+            const message = document.createElement('div');
+            message.className = 'admin-empty';
+            message.textContent = error.message || 'Unable to load gallery projects.';
+            list.appendChild(message);
+            return false;
+        }
+    }
+
+    function galleryPhotoUrl(image) {
+        return image.startsWith('/api/gallery/') ? `${apiBase}${image}?v=public-gallery-2` : `images/${encodeURIComponent(image)}`;
+    }
+
+    function closeGalleryEditor() {
+        stopGalleryDragging();
+        const editor = $('gallery-project-editor');
+        const expanded = editor.closest('details');
+        if (expanded) expanded.open = false;
+        galleryEditingPhotos.forEach((photo) => {
+            if (photo.file) URL.revokeObjectURL(photo.url);
+        });
+        galleryEditingPhotos = [];
+        galleryEditingProject = null;
+        galleryEditorDirty = false;
+        galleryDraggingKey = null;
+        editor.hidden = true;
+        $('gallery-projects-list').after(editor);
+    }
+
+    function openGalleryEditor(project) {
+        if (gallerySaving) return;
+        closeGalleryEditor();
+        galleryEditingProject = project;
+        galleryEditingPhotos = project.images.map((image) => ({ key: image, url: galleryPhotoUrl(image) }));
+        const selected = galleryProjectCards.get(project.id);
+        if (!selected) return;
+        selected.row.open = true;
+        selected.row.appendChild($('gallery-project-editor'));
+        $('gallery-project-editor').hidden = false;
+        $('gallery-project-editor').setAttribute('aria-label', `${project.name} photos`);
+        setMsg('msg-gallery-editor', '', false);
+        renderGalleryEditor();
+    }
+
+    function moveGalleryPhoto(key, targetIndex) {
+        const index = galleryEditingPhotos.findIndex((photo) => photo.key === key);
+        if (index < 0 || targetIndex < 0 || targetIndex >= galleryEditingPhotos.length || index === targetIndex) return;
+        const [photo] = galleryEditingPhotos.splice(index, 1);
+        galleryEditingPhotos.splice(targetIndex, 0, photo);
+        galleryEditorDirty = true;
+        renderGalleryEditor();
+    }
+
+    function renderGalleryEditor() {
+        const grid = $('gallery-editor-photos');
+        grid.replaceChildren();
+        galleryEditingPhotos.forEach((photo, index) => {
+            const card = document.createElement('article');
+            card.className = 'admin-gallery-photo';
+            card.dataset.photoKey = photo.key;
+            card.tabIndex = 0;
+            card.setAttribute('aria-label', `Photo ${index + 1}${index === 0 ? ', cover' : ''}. Use arrow keys to reorder or Delete to remove.`);
+            card.addEventListener('pointerdown', (event) => {
+                if (event.button !== 0 || !event.isPrimary || gallerySaving) return;
+                galleryDraggingKey = photo.key;
+                grid.setPointerCapture(event.pointerId);
+                card.classList.add('is-dragging');
+                galleryDragPreview = document.createElement('img');
+                galleryDragPreview.src = photo.url;
+                galleryDragPreview.alt = '';
+                galleryDragPreview.className = 'admin-gallery-drag-preview';
+                galleryDragPreview.classList.toggle('is-touch', event.pointerType === 'touch');
+                const bounds = card.getBoundingClientRect();
+                galleryDragPreview.style.width = `${bounds.width}px`;
+                galleryDragPreview.style.height = `${bounds.height}px`;
+                galleryDragPreview.style.left = `${event.clientX}px`;
+                galleryDragPreview.style.top = `${event.clientY}px`;
+                document.body.appendChild(galleryDragPreview);
+                event.preventDefault();
+            });
+            card.addEventListener('keydown', (event) => {
+                if (gallerySaving) return;
+                const offset = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+                if (offset) {
+                    event.preventDefault();
+                    moveGalleryPhoto(photo.key, index + offset);
+                    grid.querySelector(`[data-photo-key="${CSS.escape(photo.key)}"]`)?.focus();
+                } else if (event.key === 'Delete' || event.key === 'Backspace') {
+                    event.preventDefault();
+                    deleteGalleryPhoto(photo.key);
+                }
+            });
+            const image = document.createElement('img');
+            image.src = photo.url;
+            image.alt = `Photo ${index + 1}`;
+            image.draggable = false;
+            const label = document.createElement('span');
+            label.textContent = index === 0 ? 'Cover' : `Photo ${index + 1}`;
+            card.classList.toggle('is-dragging', galleryDraggingKey === photo.key);
+            card.append(image, label);
+            grid.appendChild(card);
+        });
+    }
+
+    function deleteGalleryPhoto(key) {
+        if (galleryEditingPhotos.length === 1) {
+            setMsg('msg-gallery-editor', 'Keep at least one photo in the project.', true);
+            return;
+        }
+        const photo = galleryEditingPhotos.find((entry) => entry.key === key);
+        if (!photo) return;
+        if (photo.file) URL.revokeObjectURL(photo.url);
+        galleryEditingPhotos = galleryEditingPhotos.filter((entry) => entry.key !== key);
+        galleryEditorDirty = true;
+        setMsg('msg-gallery-editor', '', false);
+        renderGalleryEditor();
+    }
+
+    function stopGalleryDragging() {
+        galleryDraggingKey = null;
+        galleryDragPreview?.remove();
+        galleryDragPreview = null;
+        $('gallery-photo-trash').classList.remove('is-drag-over');
+        $('gallery-editor-photos').querySelectorAll('.is-dragging').forEach((card) => card.classList.remove('is-dragging'));
+    }
+
+    $('gallery-editor-photos').addEventListener('pointermove', (event) => {
+        if (!galleryDraggingKey) return;
+        if (galleryDragPreview) {
+            galleryDragPreview.style.left = `${event.clientX}px`;
+            galleryDragPreview.style.top = `${event.clientY}px`;
+        }
+        if (event.clientY > window.innerHeight - 60) window.scrollBy(0, 20);
+        else if (event.clientY < 60) window.scrollBy(0, -20);
+        const target = document.elementFromPoint(event.clientX, event.clientY);
+        $('gallery-photo-trash').classList.toggle('is-drag-over', Boolean(target?.closest('#gallery-photo-trash')));
+        const card = target?.closest('#gallery-editor-photos .admin-gallery-photo');
+        if (!card) return;
+        moveGalleryPhoto(galleryDraggingKey, galleryEditingPhotos.findIndex((photo) => photo.key === card.dataset.photoKey));
+    });
+    $('gallery-editor-photos').addEventListener('pointerup', (event) => {
+        if (galleryDraggingKey && document.elementFromPoint(event.clientX, event.clientY)?.closest('#gallery-photo-trash')) {
+            deleteGalleryPhoto(galleryDraggingKey);
+        }
+        stopGalleryDragging();
+        renderGalleryEditor();
+    });
+    ['pointercancel', 'lostpointercapture'].forEach((eventName) => {
+        $('gallery-editor-photos').addEventListener(eventName, () => {
+            stopGalleryDragging();
+        });
+    });
+    function addGalleryEditorPhotos(files) {
+        if (!galleryEditingProject || gallerySaving || !files.length) return;
+        const existingUploads = galleryEditingPhotos.filter((photo) => photo.file).map((photo) => photo.file);
+        const uploads = [...existingUploads, ...files];
+        if (uploads.length > 10 || uploads.some((file) => file.size > 8 * 1024 * 1024)
+            || uploads.reduce((total, file) => total + file.size, 0) > 40 * 1024 * 1024) {
+            setMsg('msg-gallery-editor', 'Add up to 10 photos per save, each 8 MB or smaller (40 MB total).', true);
+            return;
+        }
+        galleryEditingPhotos.push(...files.map((file) => ({
+            key: `upload:${crypto.randomUUID()}`, file, url: URL.createObjectURL(file),
+        })));
+        galleryEditorDirty = true;
+        setMsg('msg-gallery-editor', '', false);
+        renderGalleryEditor();
+    }
+    $('gallery-editor-files').addEventListener('change', () => {
+        addGalleryEditorPhotos(Array.from($('gallery-editor-files').files || []));
+        $('gallery-editor-files').value = '';
+    });
+    for (const id of ['gallery-new-photo-drop', 'gallery-editor-photo-drop']) {
+        const zone = $(id);
+        zone.addEventListener('dragover', (event) => {
+            event.preventDefault();
+            if (!gallerySaving) zone.classList.add('is-drag-over');
+        });
+        zone.addEventListener('dragleave', () => zone.classList.remove('is-drag-over'));
+        zone.addEventListener('drop', (event) => {
+            event.preventDefault();
+            zone.classList.remove('is-drag-over');
+            if (gallerySaving) return;
+            const files = Array.from(event.dataTransfer?.files || []);
+            if (id === 'gallery-editor-photo-drop') {
+                addGalleryEditorPhotos(files);
+            } else {
+                const transfer = new DataTransfer();
+                for (const file of [...Array.from($('gallery-project-photos').files || []), ...files]) transfer.items.add(file);
+                $('gallery-project-photos').files = transfer.files;
+                updateGalleryPhotoSelection();
+            }
+        });
+    }
+    function setGalleryEditorBusy(busy) {
+        gallerySaving = busy;
+        if (busy) stopGalleryDragging();
+        $('gallery-editor-files').disabled = busy;
+        const editor = $('gallery-project-editor');
+        editor.setAttribute('aria-busy', String(busy));
+        editor.querySelectorAll('button').forEach((button) => { button.disabled = busy; });
+    }
+
+    $('gallery-editor-delete').addEventListener('click', async () => {
+        const project = galleryEditingProject;
+        if (!project || gallerySaving) return;
+        if (!window.confirm(`Delete "${project.name}" and remove all its photos from the gallery? This cannot be undone. Unsaved photo changes will be discarded.`)) return;
+        setGalleryEditorBusy(true);
+        setMsg('msg-gallery-editor', 'Deleting project...', false);
+        try {
+            const response = await apiFetch(`/api/gallery/projects/${encodeURIComponent(project.id)}`, {
+                method: 'DELETE', body: JSON.stringify({ preview: project.preview }),
+            });
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to delete the project.');
+            closeGalleryEditor();
+            if (!await loadGalleryProjects()) {
+                setPageMessage('Project deleted, but the project list could not be refreshed. Reload Data to refresh the gallery.', true);
+                return;
+            }
+            setPageMessage(`${project.name} deleted.`, false);
+            $('gallery-projects-list').querySelector('summary')?.focus();
+        } catch (error) {
+            setMsg('msg-gallery-editor', error.message || 'Unable to delete the project.', true);
+        } finally {
+            setGalleryEditorBusy(false);
+        }
+    });
+
+    $('gallery-editor-save').addEventListener('click', async () => {
+        const project = galleryEditingProject;
+        if (!project || gallerySaving || !galleryEditingPhotos.length) return;
+        const data = new FormData();
+        const order = [];
+        let uploadIndex = 0;
+        galleryEditingPhotos.forEach((photo) => {
+            if (photo.file) {
+                data.append('photos', photo.file, photo.file.name);
+                order.push(`new:${uploadIndex++}`);
+            } else {
+                order.push(photo.key);
+            }
+        });
+        data.append('preview', project.preview);
+        data.append('order', JSON.stringify(order));
+        setGalleryEditorBusy(true);
+        setMsg('msg-gallery-editor', 'Saving photos...', false);
+        try {
+            const response = await fetch(`${apiBase}/api/gallery/projects/${encodeURIComponent(project.id)}`, {
+                method: 'PUT', headers: { Authorization: `Bearer ${adminToken}` }, body: data,
+            });
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to save project photos.');
+            galleryEditorDirty = false;
+            closeGalleryEditor();
+            if (!await loadGalleryProjects()) {
+                setPageMessage('Photos saved, but the project list could not be refreshed. Reload Data to see the saved project.', true);
+                return;
+            }
+            setGalleryEditorBusy(false);
+            openGalleryEditor(payload.project);
+            setMsg('msg-gallery-editor', 'Changes saved.', false);
+        } catch (error) {
+            setMsg('msg-gallery-editor', error.message, true);
+        } finally {
+            setGalleryEditorBusy(false);
+            if (galleryEditingProject) renderGalleryEditor();
+        }
+    });
+
     async function loadAll() {
         adminToken = portal.readAdminToken();
         apiBase = portal.readApiBase();
@@ -561,6 +945,7 @@
             renderInvoices(snapshot.invoices || []);
             renderContracts(snapshot.contracts || []);
             await loadContractors();
+            void loadGalleryProjects();
             $('admin-greeting-name').textContent = 'Welcome';
             setPageMessage('', false);
         } catch (error) {

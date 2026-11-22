@@ -3,12 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <title>Admin Portal | Stickman Handyman</title>
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="icon" type="image/png" sizes="512x512" href="images/favicon.png">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preload" href="styles.css?v=20261007" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <noscript><link rel="stylesheet" href="styles.css?v=20261007"></noscript>
     <link rel="stylesheet" href="css/pdf-viewer.css?v=20261025d">
     <link rel="stylesheet" href="css/navigation.css?v=20261019">
-    <link rel="stylesheet" href="css/portal-admin.css?v=20261108u">
+    <link rel="stylesheet" href="css/portal-admin.css?v=gallery-editor-4">
 </head>
 <body class="admin-page">
 <div class="topnav">
@@ -54,6 +56,7 @@
                 <button type="button" class="admin-tab-btn" data-tab="contracts">Contracts</button>
                 <button type="button" class="admin-tab-btn" data-tab="labor-contracts">Labor Contracts</button>
                 <button type="button" class="admin-tab-btn" data-tab="contractors">Contractors</button>
+                <button type="button" class="admin-tab-btn" data-tab="gallery">Gallery</button>
             </div>
 
             <div id="admin-tab-panel-clients" class="admin-tab-panel">
@@ -284,6 +287,49 @@
                     </table>
                 </div>
                 <div id="mobile-contractors-list" class="mobile-record-list"></div>
+            </div>
+            <div id="admin-tab-panel-gallery" class="admin-tab-panel" hidden>
+                <div class="admin-section-header">
+                    <h2 class="admin-section-title">Gallery Projects</h2>
+                </div>
+                <div class="admin-gallery-workspace">
+                <form id="form-new-gallery-project" class="admin-form admin-gallery-project-form">
+                    <h3>New project</h3>
+                    <label for="gallery-project-title">Project title
+                        <input id="gallery-project-title" name="title" type="text" maxlength="120" required>
+                    </label>
+                    <label id="gallery-new-photo-drop" for="gallery-project-photos" class="admin-gallery-upload-zone">
+                        <span>Drop photos here or click to choose</span>
+                        <input id="gallery-project-photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif,.heic,.heif" multiple required>
+                    </label>
+                    <p id="gallery-project-photo-count" class="admin-gallery-help" aria-live="polite">No photos selected.</p>
+                    <p id="msg-gallery-project" class="admin-message" aria-live="polite"></p>
+                    <div class="admin-gallery-project-actions">
+                        <button id="gallery-project-submit" type="submit" class="admin-btn">Publish Project</button>
+                    </div>
+                </form>
+                <div class="admin-gallery-current-projects">
+                <h3 class="admin-gallery-list-title">Current projects</h3>
+                <div id="gallery-projects-list" class="admin-gallery-project-list">
+                    <div class="admin-empty">Loading gallery projects...</div>
+                </div>
+                <section id="gallery-project-editor" class="admin-gallery-expanded-editor" hidden aria-label="Project photos">
+                    <div id="gallery-editor-photos" class="admin-gallery-photo-grid"></div>
+                    <div class="admin-gallery-drop-areas">
+                        <label id="gallery-editor-photo-drop" for="gallery-editor-files" class="admin-gallery-upload-zone">
+                            <span>Drop photos here or click to add</span>
+                            <input id="gallery-editor-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif,.heic,.heif" multiple>
+                        </label>
+                        <div id="gallery-photo-trash" class="admin-gallery-trash-zone" role="region" aria-label="Trash drop area">Drop a photo here to delete</div>
+                    </div>
+                    <p id="msg-gallery-editor" class="admin-message" aria-live="polite"></p>
+                    <div class="admin-gallery-editor-toolbar">
+                        <button id="gallery-editor-save" type="button" class="admin-btn">Save Changes</button>
+                        <button id="gallery-editor-delete" type="button" class="admin-btn admin-btn-ghost admin-btn-remove">Delete Project</button>
+                    </div>
+                </section>
+                </div>
+                </div>
             </div>
                 </section>
     </div>
@@ -552,6 +598,6 @@
 <script src="js/admin/contractors.js?v=20261019"></script>
 <script src="js/admin/clients.js?v=20261108f"></script>
     <script src="js/admin/contracts.js?v=20261108w"></script>
-<script src="js/portal-admin.js?v=20261109b"></script>
+<script src="js/portal-admin.js?v=gallery-editor-6"></script>
 </body>
 </html>

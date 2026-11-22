@@ -1,6 +1,6 @@
 ---
 name: Plan and Implement
-description: "Plan, implement, and verify coding tasks with minimal context and token usage."
+description: "Use when asked to plan, implement, test, or verify coding tasks; completes changes with minimal context and token usage."
 tools: [execute, read, edit, search, todo]
 argument-hint: "Describe the goal, constraints, and acceptance criteria"
 user-invocable: true

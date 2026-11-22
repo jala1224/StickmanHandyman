@@ -116,23 +116,37 @@ new native build, not just a JavaScript update.
 
 ## Face ID / Touch ID
 
+The app shows the Stickman Handyman logo while starting and during biometric
+unlock. If authentication fails or is canceled, the unlock screen offers retry
+and password recovery. Without Face ID, an existing valid session is restored;
+otherwise the app shows the email and password form.
+
+Open editors and unpublished gallery changes stay in memory while switching apps,
+including while Face ID locks the screen. They are discarded on sign-out or
+password recovery, and cannot be restored if iOS terminates the app. Save your
+work before closing the app or leaving it for a long time.
+
 1. Sign in normally, open **Account** from the top navigation bubble, then select
    **Enable Face ID / Touch ID**.
-2. Authenticate to opt in. The session token moves into biometric-protected,
-   device-only Keychain storage; the app never stores the admin password.
+2. Authenticate to opt in. A revocable device credential is stored in
+   biometric-protected, device-only Keychain storage; the app never stores the
+   admin password.
    The app stays unlocked after setup if you keep it open.
 3. Backgrounding or manually locking the app hides admin screens. With biometrics
    enabled, the app prompts automatically on launch and when you return from the
-   background. Unlock reads the protected token and validates it against
-   `/api/auth/me` before showing records. After a manual lock, tap the unlock
+   background. Unlock reads the protected credential and exchanges it for a
+   short-lived admin session before showing records. After a manual lock, tap the unlock
    button to start authentication without leaving the app.
    The app waits for the iOS prompt to close before checking the saved session.
-4. Expired/revoked sessions and changes to enrolled biometrics can require password
-   sign-in again. If biometric unlock fails or is canceled, **Use email and
-   password** removes the saved biometric session.
+4. Each successful biometric sign-in resets a 30-day inactivity limit. Signing
+   out revokes the device credential; an admin password change invalidates it.
+   Expired/revoked credentials and changes to enrolled biometrics require password
+   sign-in again. **Use email and password** removes the saved biometric setup;
+   enable it again after signing in.
 
-Face ID does not extend the backend's session lifetime or provide a password-reset
-mechanism. Backend restarts currently invalidate sessions.
+Normal admin sessions still expire after 12 hours by default and backend restarts
+invalidate them. The device credential survives restarts and can obtain a new
+session after biometric authentication. Face ID is not a password-reset mechanism.
 
 ## Native admin workspace
 

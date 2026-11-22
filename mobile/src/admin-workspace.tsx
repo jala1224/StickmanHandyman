@@ -16,6 +16,7 @@ import GalleryWorkspace from './gallery-workspace';
 
 type Props = {
   snapshot: Snapshot | null; refreshing: boolean; error: string; section: AdminSection; request: AdminRequest; operationBusy: boolean; apiOrigin: string;
+  locked: boolean; lockScreen: ReactNode;
   refresh: () => Promise<void>; signOut: () => void; settings: ReactNode;
   invoiceActions: (invoice: Invoice) => ReactNode;
   shareDocument: (path: string, name: string) => Promise<void>;
@@ -107,6 +108,8 @@ export default function AdminWorkspace(props: Props) {
   const jobs = snapshot ? ongoingJobs(snapshot.invoices) : [];
   const title = adminSections.find(item => item.id === section)?.label || 'Overview';
   return <SafeAreaView style={{ flex: 1, backgroundColor: '#f5f6f8' }}>
+    <View style={props.locked ? { display: 'none' } : { flex: 1 }} pointerEvents={props.locked ? 'none' : 'auto'}
+      accessibilityElementsHidden={props.locked} importantForAccessibility={props.locked ? 'no-hide-descendants' : 'auto'}>
     <SectionNavigation key={section} section={section} title={title} disabled={galleryBusy} onSelect={navigate} />
     {error ? <View style={{ paddingHorizontal: 20, gap: 8 }}><Text accessibilityRole="alert" style={ui.error}>{error}</Text><Button label="Retry loading" secondary onPress={() => { void refresh(); }} /></View> : null}
     {section === 'gallery' ? <GalleryWorkspace request={props.request} apiOrigin={props.apiOrigin} onDirtyChange={setGalleryDirty} onBusyChange={setGalleryBusy} />
@@ -136,12 +139,16 @@ export default function AdminWorkspace(props: Props) {
         </View>}
         ListEmptyComponent={<Text style={ui.muted}>{refreshing ? 'Loading records...' : !snapshot ? 'Records unavailable. Retry loading.' : 'No matching records.'}</Text>}
         renderItem={({ item }) => <RecordRow {...item} onPress={() => open({ id: item.id, kind: item.kind })} />} />}
-    <Modal visible={Boolean(selection || creating)} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!preventClose) close(); }}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: '#f5f6f8' }}>
+    </View>
+    <Modal visible={Boolean(selection || creating)} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!props.locked && !preventClose) close(); }}>
+      <SafeAreaView style={props.locked ? { display: 'none' } : { flex: 1, backgroundColor: '#f5f6f8' }}
+        pointerEvents={props.locked ? 'none' : 'auto'} accessibilityElementsHidden={props.locked}
+        importantForAccessibility={props.locked ? 'no-hide-descendants' : 'auto'}>
         <View style={[ui.row, { padding: 20 }]}><Text style={[ui.heading, ui.flex]}>{creating ? `New ${creating}` : 'Record details'}</Text><Button secondary label="Close" disabled={preventClose} onPress={close} /></View>
         {snapshot ? <RecordSheet key={creating ? `new-${creating}` : `${selection?.kind}-${selection?.id}`} {...props} snapshot={snapshot} selection={selection} creating={creating} close={close} onBusyChange={setSheetBusy}
           viewInvoices={client => { close(); navigate('invoices', client); }} /> : <View style={ui.content}><Text style={ui.muted}>Load records before editing.</Text></View>}
       </SafeAreaView>
+      {props.locked ? props.lockScreen : null}
     </Modal>
   </SafeAreaView>;
 }
@@ -194,7 +201,7 @@ function RecordSheet({ selection, creating, close, onBusyChange, viewInvoices, s
     {props.error ? <Card><Text style={ui.error} accessibilityRole="alert">{props.error}</Text><Text style={ui.muted}>These records may be out of date.</Text><Button label="Reload records" secondary disabled={busy} onPress={() => { void props.refresh(); }} /></Card> : null}
     {editing || login ? <View style={{ gap: 16 }} pointerEvents={busy ? 'none' : 'auto'}>
       {login && client ? <ClientLoginEditor {...formProps} client={client} /> : kind === 'client' ? <ClientEditor {...formProps} client={client} />
-        : kind === 'invoice' ? <InvoiceEditor {...formProps} invoice={invoice} snapshot={snapshot} />
+        : kind === 'invoice' ? <InvoiceEditor {...formProps} invoice={invoice} snapshot={snapshot} locked={props.locked} />
         : kind === 'contractor' ? <ContractorEditor {...formProps} contractor={contractor} />
         : kind === 'maintenance' || kind === 'labor' ? <ContractEditor {...formProps} contract={contract} kind={kind} snapshot={snapshot} /> : null}
       {!creating ? <Button label="Cancel editing" secondary disabled={busy} onPress={() => { setEditing(false); setLogin(false); }} /> : null}

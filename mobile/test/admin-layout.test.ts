@@ -11,13 +11,47 @@ const gallery = readFileSync(new URL('../src/gallery-workspace.tsx', import.meta
 
 test('automatic biometric unlock is consumed before prompting and password recovery follows failure', () => {
   assert.match(app, /getItemAsync\(BIOMETRIC_ENABLED_KEY\)[\s\S]*?setAutoUnlockPending\(true\); lock\(true\)/);
-  assert.match(app, /if \(biometricEnabled && state === 'background'\) \{\s*lock\(true\);\s*if \(!unlockRunning\.current\) setAutoUnlockPending\(true\)/);
+  assert.match(app, /if \(biometricEnabled && state === 'background'\) \{[\s\S]*?lock\(true\);\s*if \(!unlockRunning\.current\) setAutoUnlockPending\(true\)/);
   assert.match(app, /if \(!starting && biometricEnabled && locked && foregroundActive && autoUnlockPending && !busy\) \{\s*void automaticUnlock\(\)/);
   const unlock = app.slice(app.indexOf('async function unlockSession()'), app.indexOf('async function signIn()'));
   assert.match(unlock, /setAutoUnlockPending\(false\)[\s\S]*?getItemAsync\(BIOMETRIC_SESSION_KEY, biometricOptions\)/);
-  assert.match(unlock, /getItemAsync\(BIOMETRIC_SESSION_KEY, biometricOptions\)[\s\S]*?waitForBiometricPromptReturn\(AppState\)[\s\S]*?foreground = trackBiometricForeground\(AppState\)[\s\S]*?request\('\/api\/auth\/me', value\.token\)[\s\S]*?foreground\.isActive\(\)[\s\S]*?lock\(false\)/);
+  assert.match(unlock, /getItemAsync\(BIOMETRIC_SESSION_KEY, biometricOptions\)[\s\S]*?waitForBiometricPromptReturn\(AppState\)[\s\S]*?foreground = trackBiometricForeground\(AppState\)[\s\S]*?request<Omit<Session, 'origin'>>\('\/api\/auth\/biometric\/refresh', credential\.token[\s\S]*?foreground\.isActive\(\)[\s\S]*?lock\(false\)/);
   assert.match(unlock, /catch \(failure\) \{\s*setUnlockFailed\(true\)/);
   assert.match(app, /unlockFailed && !autoUnlockPending && !busy \? [^\n]*label="Use email and password"/);
+});
+
+test('ordinary session expiry keeps biometric access and respects a manual lock', () => {
+  const expiry = app.slice(app.indexOf('async function expireSession()'), app.indexOf('  useEffect(() => {'));
+  assert.match(expiry, /if \(biometricEnabled\)[\s\S]*?if \(!lockedRef\.current\) setAutoUnlockPending\(true\)[\s\S]*?lock\(true\)/);
+  assert.doesNotMatch(expiry, /BIOMETRIC_SESSION_KEY|BIOMETRIC_ENABLED_KEY/);
+  assert.match(app, /const clearOnExpiry = useEffectEvent\(expireSession\)/);
+  assert.match(app, /failure\.status === 401 && sessionRef\.current\?\.token === active\.token\) await expireSession\(\)/);
+});
+
+test('locking keeps the workspace and native record sheet mounted but hides their contents', () => {
+  assert.match(app, /function lock\(value: boolean\) \{ if \(value\) Keyboard\.dismiss\(\)/);
+  const content = app.slice(app.indexOf('  const brand ='), app.indexOf('\nexport function AdminScreen'));
+  assert.match(content, /let cover: ReactNode = null/);
+  assert.match(content, /session \? <View[\s\S]*?<AdminWorkspace key=\{session\.admin\.id\}[\s\S]*?locked=\{locked\} lockScreen=\{locked \? cover : null\}/);
+  assert.match(content, /<\/AdminWorkspace>|\/><\/View> : null\}\{cover\}/);
+  assert.match(workspace, /<View style=\{props\.locked \? \{ display: 'none' \} : \{ flex: 1 \}\} pointerEvents=\{props\.locked \? 'none' : 'auto'\}[\s\S]*?accessibilityElementsHidden=\{props\.locked\} importantForAccessibility=\{props\.locked \? 'no-hide-descendants' : 'auto'\}/);
+  const modal = workspace.slice(workspace.indexOf('    <Modal '), workspace.indexOf('    </Modal>'));
+  assert.match(modal, /visible=\{Boolean\(selection \|\| creating\)\}/);
+  assert.match(modal, /if \(!props\.locked && !preventClose\) close\(\)/);
+  assert.match(modal, /display: 'none'[\s\S]*?pointerEvents=\{props\.locked \? 'none' : 'auto'\} accessibilityElementsHidden=\{props\.locked\}[\s\S]*?importantForAccessibility=\{props\.locked \? 'no-hide-descendants' : 'auto'\}/);
+  assert.match(modal, /<RecordSheet[\s\S]*?\{props\.locked \? props\.lockScreen : null\}/);
+});
+
+test('biometric session expiry preserves drafts until unlock or explicit recovery', () => {
+  const expiry = app.slice(app.indexOf('async function expireSession()'), app.indexOf('  useEffect(() => {'));
+  assert.match(expiry, /sessionRef\.current = null/);
+  assert.match(expiry, /if \(!biometricEnabled\) \{ setSession\(null\); setSnapshot\(null\); \}/);
+  assert.match(expiry, /lock\(true\)[\s\S]*?await SecureStore\.deleteItemAsync\(SESSION_KEY\)/);
+  const clear = app.slice(app.indexOf('async function clearSession()'), app.indexOf('async function expireSession()'));
+  assert.match(clear, /acceptSession\(null\); setSnapshot\(null\)/);
+  assert.match(app, /session && session\.admin\.id !== value\.admin\.id\) setSnapshot\(null\)/);
+  assert.match(editors, /if \(locked \|\| !pricingDraft\) return/);
+  assert.match(editors, /\}, \[pricingDraft, locked\]\)/);
 });
 
 test('PDF sharing downloads and shares the clean basename and cleans up its private directory', () => {

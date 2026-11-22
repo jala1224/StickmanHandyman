@@ -29,6 +29,9 @@ backend/data/client-users.json
 *.key
 backend/data/
 Invoices/
+Receipts/
+checks/
+SOR/
 
 # Local validation state
 .github/hooks/.validation-ran.flag
