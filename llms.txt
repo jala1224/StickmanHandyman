@@ -1,0 +1,20 @@
+# Stickman Handyman
+
+> Handyman and home repair services based in Superior, Colorado.
+
+## Business information
+
+- Business name: Stickman Handyman
+- Base: Superior, Colorado
+- Service area: Superior, Louisville, Lafayette, Boulder, Broomfield, Erie, Westminster, and Arvada, Colorado
+- Services: handyman and general home repairs, painting, plumbing fixes, electrical work, small renovations, tile work, and contracted home maintenance
+- Phone: (720) 592-4438
+- Email: stickman_handyman@outlook.com
+- Google Business Profile: https://share.google/8lewjvltAD0xxj6YV
+
+## Website pages
+
+- [Home](https://stickman-handyman.com/)
+- [Contact and service area](https://stickman-handyman.com/contact.html)
+- [Maintenance packages](https://stickman-handyman.com/maintenance-packages.html)
+- [Project gallery](https://stickman-handyman.com/gallery.html)

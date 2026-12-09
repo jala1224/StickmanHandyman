@@ -36,7 +36,7 @@ Why this structure:
 The authoritative frontend allowlist is in `deploy-to-s3.ps1`. It includes:
 
 1. `home.html`
-2. `robots.txt` and `sitemap.xml`
+2. `robots.txt`, `llms.txt`, and `sitemap.xml`
 3. `gallery.html`
 4. `contact.html`
 5. `portal.html`, `admin.html`, and `portal-*.html`
