@@ -1744,8 +1744,99 @@ test('maintenance credits consume included time before discounting remaining lab
   const discount = maintenanceBilling.calculateMaintenanceContractDiscountCents([
     { quantity: 1, unitPriceCents: 20000 },
     { quantity: 2, unitPriceCents: 8000 },
-  ], 1, 10);
-  assert.equal(discount, 21600);
+  ], 1, 10, 8000);
+  assert.equal(discount, 10800);
+});
+
+test('maintenance credit is capped per hour by the owner rate and never exceeds labor', () => {
+  const credits = maintenanceBilling.calculateMaintenanceContractCredits([
+    { quantity: 2, unitPriceCents: 14000 },
+    { quantity: 2, unitPriceCents: 6000 },
+  ], 4, 10, 8000);
+  assert.equal(credits.includedHoursApplied, 4);
+  assert.equal(credits.retainerCreditCents, 28000);
+  assert.equal(credits.serviceDiscountCents, 1200);
+});
+
+test('maintenance preview and saved crew invoice credit four hours at the owner rate', () => {
+  const client = store.createClient({ name: 'Crew Credit', address: 'Crew Credit Address' });
+  const contract = store.createContract({
+    clientId: client.id, contractType: 'maintenance', status: 'active', packageType: 'custom',
+    billingCycle: 'monthly', startDate: '2026-10-01', serviceAddress: client.address,
+    packageRetainerHours: 4, packageRolloverHours: 0, packageDiscountPercent: 10,
+  });
+  store.updateContract(contract.id, { lastPaymentAt: '2026-10-02T12:00:00.000Z', nextPaymentDueAt: '2026-11-01T00:00:00.000Z' });
+  const input = {
+    accountId: client.id, contractId: contract.id, issueDate: '2026-10-10', serviceAddress: client.address,
+    contractorHours: [{ ...owner, hours: 4 }, { ...first, hours: 4 }],
+  };
+  let invoice;
+  try {
+    const preview = store.previewInvoiceContractPricing(input);
+    invoice = store.createInvoice(input);
+    assert.equal(preview.subtotalCents, 56000);
+    assert.equal(preview.includedHoursApplied, 4);
+    assert.equal(preview.retainerCreditCents, 32000);
+    assert.equal(preview.serviceDiscountCents, 2400);
+    assert.equal(preview.amountCents, 21600);
+    assert.equal(invoice.amountCents, preview.amountCents);
+    assert.equal(invoice.retainerCreditCents, preview.retainerCreditCents);
+    repository.updateContractor('contractor_owner', { hourlyRateCents: 9000 });
+    const edit = store.previewInvoiceContractPricing({ ...input, invoiceId: invoice.id });
+    assert.equal(edit.amountCents, preview.amountCents);
+    assert.equal(store.updateInvoice(invoice.id, { ...input, amountCents: edit.amountCents }).amountCents, preview.amountCents);
+    const contractorOnly = store.previewInvoiceContractPricing({
+      ...input, invoiceId: invoice.id, contractorHours: [{ ...first, hours: 4 }, { ...second, hours: 4 }],
+    });
+    assert.equal(contractorOnly.retainerCreditCents, 36000);
+    assert.equal(contractorOnly.amountCents, 10800);
+    repository.updateContractor('contractor_owner', { hourlyRateCents: 0 });
+    assert.match(store.previewInvoiceContractPricing({
+      ...input, invoiceId: invoice.id, contractorHours: [{ ...first, hours: 4 }],
+    }).error, /owner hourly rate/i);
+  } finally {
+    repository.updateContractor('contractor_owner', { hourlyRateCents: 8000 });
+    if (invoice) store.deleteInvoice(invoice.id);
+    store.deleteContract(contract.id);
+    store.deleteClient(client.id);
+  }
+});
+
+test('web invoice edit preview includes the saved invoice ID', async () => {
+  const source = readFileSync(path.join(projectRoot, 'js/admin/invoices.js'), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf('async function refreshInvoiceContractPricing(');
+  const end = source.indexOf('\n    }', start) + 6;
+  assert.ok(start >= 0 && end > start);
+  const elements = {
+    'invoice-contract-pricing-summary': { classList: { add() {}, toggle() {} } },
+    'invoice-contract-select': { value: 'contract' },
+    'invoice-client-select': { value: 'client' },
+    'invoice-is-ongoing': { checked: false },
+    'invoice-contract-wrapper': { classList: { contains: () => true } },
+    'invoice-total-display': { value: '0', dataset: {} },
+    'invoice-billing-business-select': { value: '' },
+    'invoice-issue-date': { value: '2026-10-10' },
+    'invoice-service-address-select': { value: 'Address' },
+  };
+  let payload;
+  const context = vm.createContext({
+    $: id => elements[id],
+    editingInvoiceId: 'invoice-to-edit',
+    adminInvoices: [],
+    allContracts: [],
+    getInvoiceBillingLineItems: () => [],
+    getContractorHoursRows: () => [],
+    invoiceContractPreviewSequence: 1,
+    setInvoiceContractPricingReady: () => {},
+    apiFetch: async (url, options) => {
+      payload = JSON.parse(options.body);
+      return { ok: true, json: async () => ({ pricing: { contractId: 'contract', amountCents: 21600 } }) };
+    },
+  });
+  vm.runInContext(source.slice(start, end), context);
+  await context.refreshInvoiceContractPricing(56000, null, 1);
+  assert.equal(payload.invoiceId, 'invoice-to-edit');
+  assert.equal(elements['invoice-total-display'].value, '216.00');
 });
 
 test('associated business invoices share portfolio hours only after that period is paid', () => {

@@ -425,6 +425,7 @@
         const contractorHours = getContractorHoursRows();
         const payload = {
             accountId: clientId,
+            ...(editingInvoiceId ? { invoiceId: editingInvoiceId } : {}),
             billingBusinessId: $('invoice-billing-business-select').value || null,
             issueDate: $('invoice-issue-date').value || getTodayLocalDate(),
             serviceAddress: $('invoice-service-address-select').value || undefined,

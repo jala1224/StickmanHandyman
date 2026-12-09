@@ -10,6 +10,7 @@ import {
   getContractPeriodIndex,
   isMaintenanceContractBillingPeriodPaid,
 } from './maintenanceContractBilling.js';
+import { getContractors } from './contractorRepository.js';
 
 const isBillableInvoice = (invoice) => !['ongoing', 'void'].includes(invoice.status);
 const centsTotal = (lineItems) => lineItems.reduce((sum, item) => sum + Math.round(Math.max(0, Number(item.quantity || 1)) * Math.max(0, Number(item.unitPriceCents || 0))), 0);
@@ -84,7 +85,14 @@ export function calculateContractInvoicePricing({
       ...(pooledHoursEligible ? [contractInvoice] : []),
     ];
     const allocation = pooledHoursEligible ? allocateMaintenanceContractHours(contract, usageInvoices).get(contractInvoice.id) : null;
-    const credits = calculateMaintenanceContractCredits(laborItems(lineItems), allocation?.includedHours || 0, terms.discountPercent);
+    const includedHours = allocation?.includedHours || 0;
+    const owner = getContractors().find(contractor => contractor.isOwner);
+    const ownerHours = invoice.contractorHours?.find(entry => entry.contractorId === owner?.id);
+    const ownerHourlyRateCents = ownerHours?.hourlyRateCents ?? owner?.hourlyRateCents;
+    if (includedHours > 0 && (!Number.isSafeInteger(ownerHourlyRateCents) || ownerHourlyRateCents <= 0)) {
+      return { error: 'Set a valid owner hourly rate before applying maintenance included hours.' };
+    }
+    const credits = calculateMaintenanceContractCredits(laborItems(lineItems), includedHours, terms.discountPercent, includedHours > 0 ? ownerHourlyRateCents : 0);
     const automaticCreditCents = Math.min(credits.totalCreditCents, subtotalCents);
     const automaticTotalCents = subtotalCents - automaticCreditCents;
     const amountCents = requestedAmountCents == null

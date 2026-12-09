@@ -199,11 +199,11 @@ function calculateMaintenanceContractHours(contract, invoices, dateValue = null)
   return { allocations, summary };
 }
 
-export function calculateMaintenanceContractDiscountCents(laborItems, includedHours, discountPercent) {
-  return calculateMaintenanceContractCredits(laborItems, includedHours, discountPercent).totalCreditCents;
+export function calculateMaintenanceContractDiscountCents(laborItems, includedHours, discountPercent, ownerHourlyRateCents) {
+  return calculateMaintenanceContractCredits(laborItems, includedHours, discountPercent, ownerHourlyRateCents).totalCreditCents;
 }
 
-export function calculateMaintenanceContractCredits(laborItems, includedHours, discountPercent) {
+export function calculateMaintenanceContractCredits(laborItems, includedHours, discountPercent, ownerHourlyRateCents) {
   let includedRemaining = Math.max(0, Number(includedHours) || 0);
   let includedHoursApplied = 0;
   let retainerCreditCents = 0;
@@ -214,9 +214,10 @@ export function calculateMaintenanceContractCredits(laborItems, includedHours, d
     const unitPriceCents = Math.max(0, Number(item.unitPriceCents) || 0);
     const coveredHours = Math.min(quantity, includedRemaining);
     includedHoursApplied += coveredHours;
-    retainerCreditCents += Math.round(coveredHours * unitPriceCents);
+    const creditCents = Math.round(coveredHours * Math.min(unitPriceCents, ownerHourlyRateCents));
+    retainerCreditCents += creditCents;
     includedRemaining -= coveredHours;
-    remainingLaborCents += Math.round((quantity - coveredHours) * unitPriceCents);
+    remainingLaborCents += Math.round(quantity * unitPriceCents) - creditCents;
   });
 
   const percent = Math.max(0, Math.min(100, Number(discountPercent) || 0));
