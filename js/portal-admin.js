@@ -1196,6 +1196,12 @@
             return;
         }
 
+        const refreshPaymentButton = event.target.closest('[data-refresh-invoice-payment]');
+        if (refreshPaymentButton) {
+            void refreshInvoicePayment(refreshPaymentButton);
+            return;
+        }
+
         const button = event.target.closest('[data-entity][data-id][data-status]');
         if (!button) {
             return;
@@ -1213,6 +1219,23 @@
                 ...(options.headers || {}),
             },
         });
+    }
+
+    async function refreshInvoicePayment(button) {
+        const invoiceId = button.dataset.refreshInvoicePayment;
+        button.disabled = true;
+        try {
+            const response = await apiFetch(`/api/invoices/${encodeURIComponent(invoiceId)}/refresh-payment`, { method: 'POST' });
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to check the payment status.');
+            await loadAll();
+            setPageMessage(payload.invoice?.status === 'paid'
+                ? 'Stripe payment confirmed. The invoice is marked paid.'
+                : `Stripe has not confirmed this payment yet (status: ${payload.paymentStatus || 'unknown'}).`, false);
+        } catch (error) {
+            setPageMessage(error.message || 'Unable to check the payment status.', true);
+            button.disabled = false;
+        }
     }
 
     async function updateContractManualPayment(button) {

@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import Stripe from 'stripe';
-import { cancelTerminalInvoicePayment, canReplaceCheckoutSession, createInvoiceCheckoutSession, getCheckoutOrigin, getCheckoutResponse, withInvoicePaymentLock } from '../services/stripeCheckout.js';
+import { cancelTerminalInvoicePayment, canReplaceCheckoutSession, createInvoiceCheckoutSession, getCheckoutOrigin, getCheckoutResponse, matchesInvoicePayment, withInvoicePaymentLock } from '../services/stripeCheckout.js';
 import { readBearerToken, requireAdmin } from '../middleware/auth.js';
 import { config } from '../config.js';
-import { assertInvoicePayoutsCanChange, authorizeInvoiceLookupAccess, authorizeInvoicePaymentAccess, createInvoice, deleteInvoice, getClientById, getInvoiceById, getInvoices, previewInvoiceContractPricing, recordAudit, updateInvoice, updateInvoiceStripeState, verifyAdminSession, verifyClientSession, verifyLookupSession } from '../services/store.js';
+import { assertInvoicePayoutsCanChange, authorizeInvoiceLookupAccess, authorizeInvoicePaymentAccess, createInvoice, deleteInvoice, getClientById, getInvoiceById, getInvoices, markInvoicePaid, previewInvoiceContractPricing, recordAudit, updateInvoice, updateInvoiceStripeState, verifyAdminSession, verifyClientSession, verifyLookupSession } from '../services/store.js';
 import { deleteInvoicePdf, getInvoicePdfBuffer, invoicePdfFileName, saveInvoicePdf } from '../services/invoicePdf.js';
 import { getOngoingJobHoursLog, updateOngoingJobHoursLogDate } from '../services/contractorRepository.js';
 
@@ -295,6 +295,37 @@ invoicesRouter.post('/:invoiceId/payment-link', requireAdmin, async (req, res) =
   } catch (error) {
     console.error('Failed to create an admin invoice payment link:', error);
     return res.status(error.statusCode === 409 ? 409 : 502).json({ error: error.statusCode === 409 ? error.message : 'Unable to create a payment link right now.' });
+  }
+});
+
+invoicesRouter.post('/:invoiceId/refresh-payment', requireAdmin, async (req, res) => {
+  if (!config.stripeSecretKey) return res.status(503).json({ error: 'Stripe is not configured yet.' });
+  const invoice = getInvoiceById(req.params.invoiceId);
+  if (!invoice) return res.status(404).json({ error: 'Invoice not found.' });
+  try {
+    return await withInvoicePaymentLock(invoice.id, async () => {
+      if (!invoice.stripeCheckoutSessionId) return res.status(409).json({ error: 'This invoice has no online checkout to check.' });
+      const stripe = new Stripe(config.stripeSecretKey);
+      const session = await stripe.checkout.sessions.retrieve(invoice.stripeCheckoutSessionId);
+      if (session.metadata?.invoiceId !== invoice.id || session.mode !== 'payment') {
+        return res.status(409).json({ error: 'The Stripe checkout session does not match this invoice.' });
+      }
+      if (session.payment_status === 'paid') {
+        if (!matchesInvoicePayment(invoice, { amountCents: session.amount_total, currency: session.currency })) {
+          return res.status(409).json({ error: 'The Stripe payment amount or currency does not match the invoice.' });
+        }
+        const paymentIntentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
+        markInvoicePaid(invoice.id, paymentIntentId);
+        updateInvoiceStripeState(invoice.id, { stripePaymentStatus: 'succeeded', stripeLivemode: session.livemode });
+        recordAudit({ actorType: 'admin', actorId: req.admin.id, action: 'invoice.payment.refreshed', entityType: 'invoice', entityId: invoice.id, metadata: { checkoutSessionId: session.id, paymentIntentId: paymentIntentId || null } });
+      } else if (session.status === 'expired' && invoice.status !== 'paid') {
+        updateInvoiceStripeState(invoice.id, { stripeCheckoutSessionId: null, stripeCheckoutUrl: null, stripeCheckoutExpiresAt: null, stripePaymentStatus: 'expired' });
+      }
+      return res.json({ paymentStatus: session.payment_status, invoice: getInvoiceById(invoice.id) });
+    });
+  } catch (error) {
+    console.error('Failed to refresh an invoice payment:', error);
+    return res.status(502).json({ error: 'Unable to verify the payment with Stripe right now.' });
   }
 });
 

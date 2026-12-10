@@ -437,6 +437,85 @@ test('native admin payment links use saved invoice amounts and reuse hosted Stri
   }
 });
 
+test('admin payment refresh reconciles missed Stripe webhooks without trusting mismatched sessions', async (context) => {
+  const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
+  const { SessionResource } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/stripe/esm/resources/Checkout/Sessions.js')));
+  const { config } = await import(pathToFileURL(path.join(isolatedBackend, 'src/config.js')));
+  const { invoicesRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/invoices.js')));
+  const previousKey = config.stripeSecretKey;
+  const admin = store.issueAdminSession(store.getAdminUserByEmail(config.adminBootstrapEmail));
+  const client = store.createClient({ name: 'Webhook Refresh', address: '2 Retry Road' });
+  const clientSession = store.issueClientSession({ id: 'refresh-user', accountId: client.id, email: 'refresh@example.test' });
+  const invoice = store.createInvoice({ accountId: client.id, lineItems: [{ type: 'labor', description: 'Missed webhook test', quantity: 1, unitPriceCents: 5000 }] });
+  const bare = store.createInvoice({ accountId: client.id, lineItems: [{ type: 'labor', description: 'No checkout', quantity: 1, unitPriceCents: 1000 }] });
+  const session = {
+    id: 'cs_refresh_fixture', status: 'complete', mode: 'payment', payment_status: 'unpaid',
+    amount_total: 5000, currency: 'usd', metadata: { invoiceId: invoice.id }, payment_intent: 'pi_refresh_fixture', livemode: true,
+  };
+  context.mock.method(SessionResource.prototype, 'retrieve', async id => (id === session.id ? session : null));
+  const app = express();
+  app.use(express.json());
+  app.use('/invoices', invoicesRouter);
+  const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+  try {
+    const send = (id, token = admin.token) => fetch(`http://127.0.0.1:${server.address().port}/invoices/${id}/refresh-payment`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    const applyCheckoutState = () => store.updateInvoiceStripeState(invoice.id, {
+      stripeCheckoutSessionId: session.id, stripeCheckoutUrl: 'https://checkout.stripe.com/c/pay/refresh-test',
+      stripeCheckoutExpiresAt: new Date(Date.now() + 3600000).toISOString(), stripePaymentStatus: 'pending', stripePaymentIntentId: null,
+    });
+    applyCheckoutState();
+    config.stripeSecretKey = '';
+    assert.equal((await send(invoice.id)).status, 503);
+    config.stripeSecretKey = 'sk_test_refresh_fixture';
+    assert.equal((await send(invoice.id, '')).status, 401);
+    assert.equal((await send(invoice.id, clientSession.token)).status, 401);
+    assert.equal((await send('missing')).status, 404);
+    assert.equal((await send(bare.id)).status, 409);
+
+    const pending = await send(invoice.id);
+    assert.equal(pending.status, 200);
+    assert.equal((await pending.json()).invoice.status, 'sent');
+
+    session.metadata = { invoiceId: 'another_invoice' };
+    session.payment_status = 'paid';
+    assert.equal((await send(invoice.id)).status, 409);
+    session.metadata = { invoiceId: invoice.id };
+    session.amount_total = 4999;
+    assert.equal((await send(invoice.id)).status, 409);
+    assert.equal(store.getInvoiceById(invoice.id).status, 'sent');
+
+    session.payment_status = 'unpaid';
+    session.status = 'expired';
+    session.amount_total = 5000;
+    const expired = await send(invoice.id);
+    assert.equal(expired.status, 200);
+    assert.equal(store.getInvoiceById(invoice.id).stripeCheckoutSessionId, null);
+    assert.equal(store.getInvoiceById(invoice.id).stripePaymentStatus, 'expired');
+    assert.equal((await send(invoice.id)).status, 409);
+
+    applyCheckoutState();
+    session.status = 'complete';
+    session.payment_status = 'paid';
+    const reconciled = await send(invoice.id);
+    assert.equal(reconciled.status, 200);
+    const payload = await reconciled.json();
+    assert.equal(payload.paymentStatus, 'paid');
+    assert.equal(payload.invoice.status, 'paid');
+    assert.equal(store.getInvoiceById(invoice.id).stripePaymentIntentId, 'pi_refresh_fixture');
+    assert.equal(store.getInvoiceById(invoice.id).stripePaymentStatus, 'succeeded');
+    assert.equal((await (await send(invoice.id)).json()).invoice.status, 'paid');
+  } finally {
+    config.stripeSecretKey = previousKey;
+    await new Promise(resolve => server.close(resolve));
+    store.updateInvoice(invoice.id, { status: 'sent' });
+    store.deleteInvoice(invoice.id);
+    store.deleteInvoice(bare.id);
+    store.deleteClient(client.id);
+  }
+});
+
 test('only expired pending sandbox test checkouts can be deleted without Stripe', async () => {
   const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
   const { invoicesRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/invoices.js')));

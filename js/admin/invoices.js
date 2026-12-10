@@ -153,6 +153,7 @@
                     ${invoice.status !== 'paid' && invoice.status !== 'void' ? `
                     <button class="admin-btn admin-btn-sm admin-btn-ghost" data-edit-invoice="${esc(invoice.id)}">Edit</button>
                     ${invoice.status !== 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-entity="invoice" data-id="${esc(invoice.id)}" data-status="paid">Mark Paid</button>` : ''}
+                    ${invoice.status !== 'ongoing' && invoice.stripeCheckoutSessionId ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-refresh-invoice-payment="${esc(invoice.id)}">Check Payment</button>` : ''}
                     <button class="admin-btn admin-btn-sm admin-btn-ghost admin-btn-remove" data-delete-invoice="${esc(invoice.id)}">Remove</button>` : ''}
                     ${invoice.status === 'paid' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-entity="invoice" data-id="${esc(invoice.id)}" data-status="sent">Unmark Paid</button>` : ''}
                 </div></td>
@@ -167,6 +168,7 @@
                 ${invoice.status !== 'paid' && invoice.status !== 'void' ? `
                     <button class="admin-btn admin-btn-sm admin-btn-ghost" data-edit-invoice="${esc(invoice.id)}">Edit</button>
                     ${invoice.status !== 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-entity="invoice" data-id="${esc(invoice.id)}" data-status="paid">Mark Paid</button>` : ''}
+                    ${invoice.status !== 'ongoing' && invoice.stripeCheckoutSessionId ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-refresh-invoice-payment="${esc(invoice.id)}">Check Payment</button>` : ''}
                     <button class="admin-btn admin-btn-sm admin-btn-ghost admin-btn-remove" data-delete-invoice="${esc(invoice.id)}">Remove</button>` : ''}
                 ${invoice.status === 'paid' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-entity="invoice" data-id="${esc(invoice.id)}" data-status="sent">Unmark Paid</button>` : ''}
             `;
