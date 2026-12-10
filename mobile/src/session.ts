@@ -8,6 +8,30 @@ type AppStateSource = {
 
 export type BiometricCredential = { kind: 'biometric'; token: string; origin: string };
 
+export function createBiometricGrace() {
+  const durationMs = 5 * 60 * 1000;
+  let authenticatedAt: number | null = null;
+  let pendingResume = false;
+  function valid(session: Session | null, now: number) {
+    return authenticatedAt !== null && now >= authenticatedAt && now - authenticatedAt < durationMs
+      && session !== null && session.expiresAt > now;
+  }
+  return {
+    authenticated(at: number) { authenticatedAt = at; pendingResume = false; },
+    clear() { authenticatedAt = null; pendingResume = false; },
+    hasPendingResume() { return pendingResume; },
+    background(unlocked: boolean, unlocking: boolean, session: Session | null, now: number) {
+      pendingResume = unlocked && !unlocking && valid(session, now);
+      return pendingResume;
+    },
+    foreground(session: Session | null, now: number): 'none' | 'resume' | 'authenticate' {
+      if (!pendingResume) return 'none';
+      pendingResume = false;
+      return valid(session, now) ? 'resume' : 'authenticate';
+    },
+  };
+}
+
 export function showLoadingScreen(starting: boolean, locked: boolean, autoUnlockPending: boolean, unlocking: boolean): boolean {
   return starting || (locked && (autoUnlockPending || unlocking));
 }

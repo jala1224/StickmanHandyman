@@ -1,3 +1,6 @@
+    let viewedContractorPayoutsId = null;
+    let contractorPayoutSaving = false;
+
     function renderContractors() {
         const activeContractors = allContractors.filter((contractor) => contractor.status === 'active');
         $('invoice-contractor-actions').innerHTML = activeContractors.map((contractor) =>
@@ -78,8 +81,7 @@
         payments.forEach((payment) => {
             const summary = summaries.get(payment.contractorId) || { hours: 0, paidHours: 0, unpaidHours: 0, paidCents: 0, unpaidCents: 0 };
             summary.hours += Number(payment.hours || 0);
-            const invoice = adminInvoices.find((entry) => entry.id === payment.invoiceId);
-            if ((invoice?.status ?? payment.status) === 'paid') {
+            if (payment.status === 'paid') {
                 summary.paidHours += Number(payment.hours || 0);
                 summary.paidCents += Number(payment.amountCents || 0);
             } else {
@@ -162,6 +164,7 @@
                     <td>${formatCurrency(paidCents)}</td>
                     <td>${formatCurrency(unpaidCents)}</td>
                     <td>
+                        ${!contractor.isOwner ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-view-contractor-payouts="${esc(contractor.id)}">Payouts</button>` : ''}
                         <button class="admin-btn admin-btn-sm admin-btn-ghost" data-edit-contractor="${esc(contractor.id)}">Edit</button>
                         ${!contractor.isOwner ? `<button class="admin-btn admin-btn-sm admin-btn-ghost admin-btn-remove" data-delete-contractor="${esc(contractor.id)}">Remove</button>` : ''}
                     </td>
@@ -189,12 +192,70 @@
                     ['Unpaid amount', formatCurrency(unpaidCents)],
                 ],
                 `
+                    ${!contractor.isOwner ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-view-contractor-payouts="${esc(contractor.id)}">Payouts</button>` : ''}
                     <button class="admin-btn admin-btn-sm admin-btn-ghost" data-edit-contractor="${esc(contractor.id)}">Edit</button>
                     ${!contractor.isOwner ? `<button class="admin-btn admin-btn-sm admin-btn-ghost admin-btn-remove" data-delete-contractor="${esc(contractor.id)}">Remove</button>` : ''}
                 `,
                 true,
             );
         }).join('');
+    }
+
+    function openContractorPayouts(contractorId) {
+        const contractor = allContractors.find((entry) => entry.id === contractorId && !entry.isOwner);
+        if (!contractor) return;
+        viewedContractorPayoutsId = contractor.id;
+        $('contractor-payouts-title').textContent = `Payouts · ${contractor.name}`;
+        setMsg('msg-contractor-payouts', '', false);
+        renderContractorPayouts();
+        openModal('modal-contractor-payouts');
+    }
+
+    function renderContractorPayouts() {
+        const payments = contractorPayments.filter((payment) => payment.contractorId === viewedContractorPayoutsId);
+        $('contractor-payouts-list').innerHTML = payments.length ? payments.map((payment) => {
+            const invoice = adminInvoices.find((entry) => entry.id === payment.invoiceId);
+            const label = payment.invoiceNumber || payment.jobName || 'Invoice';
+            const client = invoice ? invoice.billingEntityName || clientName(invoice.accountId || invoice.clientId) : 'Unavailable';
+            const paid = payment.status === 'paid';
+            return `<div class="invoice-item-row contractor-payout-row">
+                <div><strong>${esc(label)}</strong><br>${esc(client)}<br>${esc(getContractorPaymentReportDate(payment) || 'Date unavailable')}</div>
+                <div>Customer invoice: ${esc(invoice?.status || 'unavailable')}<br>${Number(payment.hours || 0)} hours · ${formatCurrency(payment.amountCents)}<br>Contractor ${paid ? 'paid' : 'unpaid'}</div>
+                <button type="button" class="admin-btn admin-btn-sm admin-btn-ghost" data-toggle-contractor-payout="${esc(payment.id)}" aria-label="${paid ? 'Mark payout unpaid' : 'Mark payout paid'} for ${esc(label)}"${contractorPayoutSaving ? ' disabled' : ''}>${paid ? 'Mark Unpaid' : 'Mark Paid'}</button>
+            </div>`;
+        }).join('') : '<p class="admin-empty">No invoice payouts recorded for this contractor.</p>';
+    }
+
+    async function toggleContractorPayout(paymentId) {
+        const payment = contractorPayments.find((entry) => entry.id === paymentId && entry.contractorId === viewedContractorPayoutsId);
+        if (!payment || contractorPayoutSaving) return;
+        const contractorId = payment.contractorId;
+        contractorPayoutSaving = true;
+        setMsg('msg-contractor-payouts', '', false);
+        renderContractorPayouts();
+        try {
+            const response = await apiFetch(`/api/contractors/payments/${encodeURIComponent(payment.id)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ paid: payment.status !== 'paid' }),
+            });
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to update the payout.');
+            if (!payload.payment || payload.payment.id !== payment.id || payload.payment.contractorId !== contractorId) {
+                throw new Error('The payout was updated, but the response was invalid. Reload Data to refresh.');
+            }
+            contractorPayments = contractorPayments.map((entry) => entry.id === payment.id ? payload.payment : entry);
+            renderContractors();
+        } catch (error) {
+            const message = error.message || 'Unable to update the payout.';
+            if (viewedContractorPayoutsId === contractorId && !$('modal-contractor-payouts').classList.contains('hidden')) {
+                setMsg('msg-contractor-payouts', message, true);
+            } else {
+                setPageMessage(message, true);
+            }
+        } finally {
+            contractorPayoutSaving = false;
+            if (!$('modal-contractor-payouts').classList.contains('hidden')) renderContractorPayouts();
+        }
     }
 
     function openNewContractorForm() {

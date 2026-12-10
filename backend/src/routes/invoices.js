@@ -4,8 +4,9 @@ import Stripe from 'stripe';
 import { cancelTerminalInvoicePayment, canReplaceCheckoutSession, createInvoiceCheckoutSession, getCheckoutOrigin, getCheckoutResponse, withInvoicePaymentLock } from '../services/stripeCheckout.js';
 import { readBearerToken, requireAdmin } from '../middleware/auth.js';
 import { config } from '../config.js';
-import { authorizeInvoiceLookupAccess, authorizeInvoicePaymentAccess, createInvoice, deleteInvoice, getClientById, getInvoiceById, getInvoices, previewInvoiceContractPricing, recordAudit, updateInvoice, updateInvoiceStripeState, verifyAdminSession, verifyClientSession, verifyLookupSession } from '../services/store.js';
+import { assertInvoicePayoutsCanChange, authorizeInvoiceLookupAccess, authorizeInvoicePaymentAccess, createInvoice, deleteInvoice, getClientById, getInvoiceById, getInvoices, previewInvoiceContractPricing, recordAudit, updateInvoice, updateInvoiceStripeState, verifyAdminSession, verifyClientSession, verifyLookupSession } from '../services/store.js';
 import { deleteInvoicePdf, getInvoicePdfBuffer, invoicePdfFileName, saveInvoicePdf } from '../services/invoicePdf.js';
+import { getOngoingJobHoursLog, updateOngoingJobHoursLogDate } from '../services/contractorRepository.js';
 
 export const invoicesRouter = Router();
 
@@ -47,6 +48,21 @@ const invoiceUpdateSchema = invoiceSchema.partial().omit({ status: true }).exten
 
 invoicesRouter.get('/', requireAdmin, (req, res) => {
   res.json({ invoices: getInvoices() });
+});
+
+invoicesRouter.get('/:invoiceId/work-log', requireAdmin, (req, res) => {
+  if (!getInvoiceById(req.params.invoiceId)) return res.status(404).json({ error: 'Invoice not found.' });
+  return res.json({ entries: getOngoingJobHoursLog(req.params.invoiceId) });
+});
+
+invoicesRouter.patch('/:invoiceId/work-log/:entryId', requireAdmin, (req, res) => {
+  const parsed = z.object({ date: z.iso.date() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Enter a valid work date in YYYY-MM-DD format.' });
+  if (!getInvoiceById(req.params.invoiceId)) return res.status(404).json({ error: 'Invoice not found.' });
+  const entry = updateOngoingJobHoursLogDate(req.params.invoiceId, req.params.entryId, parsed.data.date);
+  if (!entry) return res.status(404).json({ error: 'Work log entry not found.' });
+  recordAudit({ actorType: 'admin', actorId: req.admin.id, action: 'invoice.work_log.date_update', entityType: 'invoice', entityId: req.params.invoiceId });
+  return res.json({ entry });
 });
 
 invoicesRouter.post('/contract-pricing-preview', requireAdmin, (req, res) => {
@@ -112,6 +128,7 @@ invoicesRouter.delete('/:invoiceId', requireAdmin, async (req, res) => {
   let result;
   try {
     result = await withInvoicePaymentLock(req.params.invoiceId, async () => {
+      assertInvoicePayoutsCanChange(req.params.invoiceId);
       await expireInvoiceCheckout(getInvoiceById(req.params.invoiceId));
       return deleteInvoice(req.params.invoiceId);
     });
@@ -154,6 +171,7 @@ invoicesRouter.patch('/:invoiceId', requireAdmin, async (req, res) => {
   let invoice;
   try {
     invoice = await withInvoicePaymentLock(req.params.invoiceId, async () => {
+      assertInvoicePayoutsCanChange(req.params.invoiceId, parsed.data);
       await expireInvoiceCheckout(getInvoiceById(req.params.invoiceId));
       return updateInvoice(req.params.invoiceId, parsed.data);
     });

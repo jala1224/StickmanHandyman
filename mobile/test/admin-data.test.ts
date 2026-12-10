@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { adminSections, contractLabel, localDate, matchingContracts, ongoingJobs, parseAmount, parseHours, parsePercent, paymentDate, sectionRows, serviceAddresses, unpaidInvoices, validateDate } from '../src/admin-data.ts';
+import { adminSections, contractorAmountsOwed, contractLabel, invoiceAddressState, localDate, matchingContracts, ongoingJobs, parseAmount, parseHours, parsePercent, paymentDate, sectionRows, serviceAddresses, unpaidInvoices, validateDate } from '../src/admin-data.ts';
 import type { Contract, Invoice, Snapshot } from '../src/models.ts';
 
 const invoice = (id: string, status = 'sent', amountCents = 10000): Invoice => ({
@@ -23,6 +23,23 @@ test('overview distinguishes unpaid invoices, ongoing jobs, paid and void record
   assert.deepEqual(unpaidInvoices(snapshot.invoices).map(item => item.id), ['1', '5']);
   assert.deepEqual(ongoingJobs(snapshot.invoices).map(item => item.id), ['2']);
   assert.equal(unpaidInvoices(snapshot.invoices).reduce((sum, item) => sum + item.amountCents, 0), 20000);
+});
+test('contractor amounts owed include only unpaid payouts on customer-paid invoices', () => {
+  const contractors = [
+    ...snapshot.contractors,
+    { id: 'a', name: 'A', status: 'active', isOwner: false, hourlyRateCents: 5000 },
+    { id: 'b', name: 'B', status: 'active', isOwner: false, hourlyRateCents: 5000 },
+    { id: 'c', name: 'C', status: 'inactive', isOwner: false, hourlyRateCents: 5000 },
+    { id: 'd', name: 'D', status: 'inactive', isOwner: false, hourlyRateCents: 5000 },
+  ];
+  const payment = (id: string, contractorId: string, invoiceId: string, status = 'unpaid', amountCents = 5000) =>
+    ({ id, contractorId, invoiceId, status, amountCents, date: '2026-11-10', hours: 1 });
+  const result = contractorAmountsOwed({ ...snapshot, contractors, payments: [
+    payment('1', 'a', '3'), payment('2', 'a', '3', 'paid'), payment('3', 'a', '1'),
+    payment('4', 'a', '2'), payment('5', 'a', '4'), payment('6', 'a', 'missing'),
+    payment('7', 'c', '3', 'unpaid', 2500), payment('8', 'owner', '3'),
+  ] });
+  assert.deepEqual(result.map(item => [item.contractor.id, item.amountCents]), [['a', 5000], ['b', 0], ['c', 2500], ['d', 0]]);
 });
 test('header navigation keeps Gallery, Account and Overview out of contractor lists', () => {
   assert.deepEqual(adminSections.map(section => section.id), ['overview', 'clients', 'invoices', 'maintenance', 'labor', 'contractors', 'gallery', 'account']);
@@ -56,6 +73,19 @@ test('service and business addresses are deduplicated and contract eligibility i
   assert.equal(matchingContracts(snapshot.contracts, 'client', '1 Home St', '2026-10-10').length, 0);
   assert.equal(matchingContracts([{ ...contract('portfolio'), packageType: 'portfolio' }], 'client', '3 Rental St', '2026-11-10').length, 1);
   assert.equal(matchingContracts([{ ...contract('inactive'), status: 'cancelled' }], 'client', '1 Home St', '2026-11-10').length, 0);
+});
+test('invoice address selection omits a new single address but preserves existing and alternate addresses', () => {
+  const single = { ...snapshot.clients[0], businesses: [], serviceAddresses: [' 1 home st '] };
+  assert.deepEqual(serviceAddresses(single), ['1 Home St']);
+  assert.deepEqual(invoiceAddressState(single, single.address), { showSelector: false, serviceAddress: '', effectiveAddress: '1 Home St' });
+  assert.equal(matchingContracts(snapshot.contracts, single.id, invoiceAddressState(single, single.address).effectiveAddress, '2026-11-10').length, 3);
+  const saved = { ...invoice('old'), serviceAddress: '1 Home St' };
+  assert.deepEqual(invoiceAddressState(single, single.address, saved), { showSelector: false, serviceAddress: '1 Home St', effectiveAddress: '1 Home St' });
+  assert.deepEqual(invoiceAddressState(single, '4 Former St', { ...saved, serviceAddress: '4 Former St' }), { showSelector: true, serviceAddress: '4 Former St', effectiveAddress: '4 Former St' });
+  const multi = { ...single, serviceAddresses: ['3 Rental St'] };
+  assert.deepEqual(invoiceAddressState(multi, '3 Rental St'), { showSelector: true, serviceAddress: '3 Rental St', effectiveAddress: '3 Rental St' });
+  assert.equal(invoiceAddressState(snapshot.clients[0], '2 Shop St').showSelector, true);
+  assert.equal(invoiceAddressState({ ...single, id: 'other' }, single.address, saved).serviceAddress, '');
 });
 test('form values enforce cents, quarter hours, percentage range and actual calendar dates', () => {
   assert.equal(parseAmount('12.34'), 1234);

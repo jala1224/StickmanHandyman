@@ -16,7 +16,8 @@ test('native splash and in-app loading screen use the same bundled logo', () => 
   assert.equal(splash[1].image, './assets/logo.png');
   assert.ok(existsSync(path.join(root, splash[1].image)));
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /showLoadingScreen\(starting, locked, autoUnlockPending, unlockRunning\.current\)[\s\S]*?require\('\.\/assets\/logo\.png'\)/);
+  assert.match(app, /showLoadingScreen\(starting, locked, autoUnlockPending, unlockRunning\.current\)[\s\S]*?require\('\.\/assets\/logo\.png'\)[\s\S]*?<LoadingRing \/>/);
+  assert.match(app, /accessibilityRole="progressbar" accessibilityLabel="Loading Stickman Handyman"/);
 });
 
 test('vector icons have their required font native dependency and config plugin', () => {

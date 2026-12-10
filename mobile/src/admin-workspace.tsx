@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { AccessibilityInfo, Alert, FlatList, Keyboard, LayoutAnimation, Modal, Pressable, RefreshControl, ScrollView, SectionList, Share, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,9 +9,9 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { Button, Card, Choose, Field, Pending, ui } from './admin-controls';
 import { ClientEditor, ClientLoginEditor, ContractEditor, ContractorEditor, InvoiceEditor } from './admin-editors';
 import type { AdminRequest } from './admin-editors';
-import { accountId, adminSections, clientName, contractKind, contractPdfDownloadName, invoiceEditable, invoiceTitle, localDate, money, ongoingJobs, paymentDate, sectionRows, unpaidInvoices } from './admin-data';
+import { accountId, adminSections, clientName, contractorAmountsOwed, contractKind, contractPdfDownloadName, invoiceEditable, invoiceTitle, localDate, money, ongoingJobs, paymentDate, sectionRows, unpaidInvoices, validateDate } from './admin-data';
 import type { AdminSection, RecordKind, Selection } from './admin-data';
-import type { Contract, Contractor, Invoice, Snapshot } from './models';
+import type { Contract, Contractor, Invoice, JobHoursLogEntry, Snapshot } from './models';
 import GalleryWorkspace from './gallery-workspace';
 
 type Props = {
@@ -106,6 +106,7 @@ export default function AdminWorkspace(props: Props) {
   const rows = snapshot ? sectionRows(snapshot, section, search, params.client || '', status) : [];
   const unpaid = snapshot ? unpaidInvoices(snapshot.invoices) : [];
   const jobs = snapshot ? ongoingJobs(snapshot.invoices) : [];
+  const contractorPayouts = snapshot ? contractorAmountsOwed(snapshot) : [];
   const title = adminSections.find(item => item.id === section)?.label || 'Overview';
   return <SafeAreaView style={{ flex: 1, backgroundColor: '#f5f6f8' }}>
     <View style={props.locked ? { display: 'none' } : { flex: 1 }} pointerEvents={props.locked ? 'none' : 'auto'}
@@ -117,15 +118,21 @@ export default function AdminWorkspace(props: Props) {
       keyExtractor={item => item.id} stickySectionHeadersEnabled={false} contentInsetAdjustmentBehavior="automatic"
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { void refresh(); }} />} contentContainerStyle={ui.content}
       ListHeaderComponent={!snapshot ? <Text style={ui.muted}>{refreshing ? 'Loading your dashboard...' : 'Dashboard unavailable. Retry loading to see current records.'}</Text> :
-        <Card title="Needs attention">
+        <View style={{ gap: 16 }}><Card title="Needs attention">
           <Text style={ui.title}>{money(unpaid.reduce((sum, item) => sum + item.amountCents, 0))}</Text>
           <Text style={ui.text}>{unpaid.length} unpaid invoices · {jobs.length} ongoing jobs</Text>
           <Button secondary label="New invoice" onPress={() => setCreating('invoice')} />
           <Button secondary label="New client" onPress={() => setCreating('client')} />
-        </Card>}
+        </Card>
+        <Text style={ui.heading}>Contractor payouts owed</Text>
+        <Text style={ui.muted}>Unpaid contractor payouts for customer-paid invoices. Tap a contractor to review individual payouts.</Text>
+        {contractorPayouts.length ? contractorPayouts.map(({ contractor, amountCents }) =>
+          <RecordRow key={contractor.id} title={contractor.name} detail={contractor.status === 'inactive' ? 'Inactive contractor' : 'Contractor'}
+            status="Amount owed" amount={money(amountCents)} onPress={() => open({ kind: 'contractor', id: contractor.id })} />
+        ) : <Text style={ui.muted}>No contractors to display.</Text>}</View>}
       renderSectionHeader={({ section: group }) => <Text style={[ui.heading, { marginTop: 16 }]}>{group.title}</Text>}
       renderSectionFooter={({ section: group }) => !group.data.length ? <Text style={ui.muted}>No {group.title.toLowerCase()}.</Text> : null}
-      renderItem={({ item }) => <RecordRow title={invoiceTitle(item)} detail={`${clientName(snapshot?.clients || [], accountId(item))} · ${item.serviceAddress || 'No service address'}`} status={item.status} amount={money(item.amountCents)} onPress={() => open({ kind: 'invoice', id: item.id })} />}
+      renderItem={({ item }) => <RecordRow title={invoiceTitle(item)} detail={`${clientName(snapshot?.clients || [], accountId(item))} · ${item.serviceAddress || snapshot?.clients.find(client => client.id === accountId(item))?.address || 'No address'}`} status={item.status} amount={money(item.amountCents)} onPress={() => open({ kind: 'invoice', id: item.id })} />}
       /> : section === 'account' ? <ScrollView contentContainerStyle={ui.content}>
         <Card title="Account">{props.settings}<Button secondary label="Sign out" disabled={props.operationBusy} onPress={props.signOut} /></Card>
       </ScrollView> : <FlatList data={rows} keyExtractor={item => item.id} automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" contentInsetAdjustmentBehavior="automatic" contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled"
@@ -228,9 +235,10 @@ function RecordSheet({ selection, creating, close, onBusyChange, viewInvoices, s
       {invoice ? <>
         <Card title={invoiceTitle(invoice)}>
           <Text style={ui.title}>{money(invoice.amountCents)}</Text><Text style={ui.text}>{clientName(snapshot.clients, accountId(invoice))}</Text>
-          <Text selectable style={ui.muted}>{invoice.serviceAddress}</Text><Text style={ui.muted}>{invoice.status} · {invoice.issueDate}</Text>
+          {invoice.serviceAddress ? <Text selectable style={ui.muted}>{invoice.serviceAddress}</Text> : null}<Text style={ui.muted}>{invoice.status} · {invoice.issueDate}</Text>
           {(invoice.lineItems || []).map((item, index) => <Text key={index} style={ui.text}>{item.description} · {item.quantity} × {money(item.unitPriceCents)}</Text>)}
         </Card>
+        <JobHoursLog invoice={invoice} request={props.request} locked={props.locked} onBusyChange={onBusyChange} />
         {invoiceEditable(invoice) ? <Button label={invoice.status === 'ongoing' ? 'Edit job / finalize as invoice' : 'Edit invoice'} disabled={busy} onPress={() => setEditing(true)} /> : null}
         {invoice.status !== 'ongoing' && invoice.status !== 'void' ? <Button label={invoice.status === 'paid' ? 'Unmark paid' : 'Mark paid'} secondary disabled={busy} onPress={() => confirm(invoice.status === 'paid' ? 'Unmark paid' : 'Mark paid', 'This changes the invoice record only. It does not charge or refund a customer.', `/api/invoices/${encodeURIComponent(invoice.id)}`, 'PATCH', { status: invoice.status === 'paid' ? 'sent' : 'paid' })} /> : null}
         {invoice.status !== 'ongoing' ? <View style={{ gap: 12 }} pointerEvents={localBusy ? 'none' : 'auto'}>{props.invoiceActions(invoice)}</View> : null}
@@ -279,37 +287,83 @@ function RecordSheet({ selection, creating, close, onBusyChange, viewInvoices, s
     </>}
   </ScrollView>;
 }
+function JobHoursLog({ invoice, request, locked, onBusyChange }: { invoice: Invoice; request: AdminRequest; locked: boolean; onBusyChange: (busy: boolean) => void }) {
+  const [entries, setEntries] = useState<JobHoursLogEntry[] | null>(null);
+  const [dates, setDates] = useState<Record<string, string>>({});
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const saving = useRef(false);
+  const load = useEffectEvent(() => request<{ entries: JobHoursLogEntry[] }>(`/api/invoices/${encodeURIComponent(invoice.id)}/work-log`));
+  useEffect(() => {
+    if (locked) return;
+    let active = true;
+    void load().then(result => {
+      if (!active) return;
+      setEntries(result.entries);
+      setDates(Object.fromEntries(result.entries.map(entry => [entry.id, entry.date])));
+      setError('');
+    }, failure => {
+      if (active) setError(failure instanceof Error ? failure.message : 'Unable to load the work log.');
+    });
+    return () => { active = false; };
+  }, [invoice.id, locked, retry]);
+  async function saveDate(entry: JobHoursLogEntry) {
+    if (saving.current) return;
+    saving.current = true; setBusy(true); onBusyChange(true); setError('');
+    try {
+      const date = validateDate(dates[entry.id] || '');
+      const result = await request<{ entry: JobHoursLogEntry }>(`/api/invoices/${encodeURIComponent(invoice.id)}/work-log/${encodeURIComponent(entry.id)}`, { method: 'PATCH', body: { date } });
+      setEntries(current => current?.map(item => item.id === entry.id ? result.entry : item) || null);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Unable to save the work date.');
+    } finally { saving.current = false; setBusy(false); onBusyChange(false); }
+  }
+  if (!entries && !error) return <Card title="Admin work log"><Text style={ui.muted}>Loading work log...</Text></Card>;
+  if (!error && !entries?.length && invoice.status !== 'ongoing') return null;
+  return <Card title="Admin work log">
+    <Text style={ui.muted}>Hours changes are recorded when saved. Negative values are corrections. Dates can be adjusted; the log does not affect billing.</Text>
+    {entries?.map(entry => <View key={entry.id} style={{ gap: 8 }}>
+      {entry.changes.map(change => <Text key={change.contractorId} style={ui.text}>{change.contractorName}: {change.changeHours > 0 ? '+' : ''}{change.changeHours} hours</Text>)}
+      <Field label="Work date (YYYY-MM-DD)" value={dates[entry.id] || ''} onChangeText={value => setDates(current => ({ ...current, [entry.id]: value }))} />
+      <Button secondary small label="Save work date" disabled={busy || dates[entry.id] === entry.date} onPress={() => { void saveDate(entry); }} />
+    </View>)}
+    {entries && !entries.length ? <Text style={ui.muted}>No hours changes recorded yet. Older changes are not available.</Text> : null}
+    {error ? <><Text style={ui.error} accessibilityRole="alert">{error}</Text>{!entries ? <Button secondary label="Retry work log" onPress={() => { setError(''); setRetry(value => value + 1); }} /> : null}</> : null}
+  </Card>;
+}
 function ContractorDetail({ contractor, snapshot, busy, edit, remove, request, run, refresh }: {
   contractor: Contractor; snapshot: Snapshot; busy: boolean; edit: () => void; remove: () => void;
   request: AdminRequest; run: (operation: () => Promise<unknown>) => Promise<void>; refresh: () => Promise<void>;
 }) {
-  const [year, setYear] = useState(localDate().slice(0, 4));
+  const [year, setYear] = useState(contractor.isOwner ? localDate().slice(0, 4) : 'all');
   const [period, setPeriod] = useState('year');
   const [month, setMonth] = useState('1');
   const [quarter, setQuarter] = useState('1');
   const allPayments = snapshot.payments.filter(item => item.contractorId === contractor.id);
   const allOwnerHours = snapshot.ownerHours.filter(item => item.contractorId === contractor.id);
-  const inPeriod = (date: string) => date.slice(0, 4) === year && (period === 'year' || (period === 'month' ? Number(date.slice(5, 7)) === Number(month) : Math.ceil(Number(date.slice(5, 7)) / 3) === Number(quarter)));
+  const inPeriod = (date: string) => (year === 'all' || date.slice(0, 4) === year) && (period === 'year' || (period === 'month' ? Number(date.slice(5, 7)) === Number(month) : Math.ceil(Number(date.slice(5, 7)) / 3) === Number(quarter)));
   const payments = allPayments.filter(item => inPeriod(paymentDate(item, snapshot.invoices)));
   const hours = allOwnerHours.filter(item => inPeriod(item.date));
   const amounts = contractor.isOwner ? hours.map(item => ({ hours: item.hours, amount: Math.round(item.hours * item.hourlyRateCents), paid: item.invoiceStatus === 'paid' }))
-    : payments.map(item => ({ hours: item.hours, amount: item.amountCents, paid: (snapshot.invoices.find(invoice => invoice.id === item.invoiceId)?.status ?? item.status) === 'paid' }));
+    : payments.map(item => ({ hours: item.hours, amount: item.amountCents, paid: item.status === 'paid' }));
   const years = [...new Set([localDate().slice(0, 4), ...allPayments.map(item => paymentDate(item, snapshot.invoices).slice(0, 4)), ...allOwnerHours.map(item => item.date.slice(0, 4))])].filter(Boolean).sort().reverse();
   return <>
     <Card title={contractor.name}><Text style={ui.text}>{contractor.isOwner ? 'Owner' : 'Contractor'} · {contractor.status}</Text><Text style={ui.text}>{money(contractor.hourlyRateCents)}/hr base rate</Text><Button label="Edit contractor" secondary disabled={busy} onPress={edit} /></Card>
-    <Choose label="Tax year" value={year} options={years.map(value => ({ value, label: value }))} onChange={setYear} />
+    <Choose label="Tax year" value={year} options={[{ value: 'all', label: 'All years' }, ...years.map(value => ({ value, label: value }))]} onChange={setYear} />
     <Choose label="Reporting period" value={period} options={['year', 'quarter', 'month'].map(value => ({ value, label: value }))} onChange={setPeriod} />
     {period === 'month' ? <Choose label="Month" value={month} options={Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} onChange={setMonth} /> : null}
     {period === 'quarter' ? <Choose label="Quarter" value={quarter} options={['1', '2', '3', '4'].map(value => ({ value, label: `Q${value}` }))} onChange={setQuarter} /> : null}
     <Card title="Invoice-based earnings">
       <Text style={ui.text}>{amounts.reduce((sum, item) => sum + item.hours, 0).toFixed(2)} hours</Text>
-      <Text style={ui.text}>Paid invoices: {money(amounts.filter(item => item.paid).reduce((sum, item) => sum + item.amount, 0))}</Text>
-      <Text style={ui.text}>Unpaid invoices: {money(amounts.filter(item => !item.paid).reduce((sum, item) => sum + item.amount, 0))}</Text>
-      <Text style={ui.muted}>Matches web reporting: invoice payment status determines these totals. Contractor payout status is tracked separately below.</Text>
+      <Text style={ui.text}>{contractor.isOwner ? 'Paid invoices' : 'Paid payouts'}: {money(amounts.filter(item => item.paid).reduce((sum, item) => sum + item.amount, 0))}</Text>
+      <Text style={ui.text}>{contractor.isOwner ? 'Unpaid invoices' : 'Unpaid payouts'}: {money(amounts.filter(item => !item.paid).reduce((sum, item) => sum + item.amount, 0))}</Text>
+      <Text style={ui.muted}>{contractor.isOwner ? 'Owner earnings follow customer invoice status.' : 'Unpaid payouts include work on invoices the customer has not paid yet. Recording a payout does not send money.'}</Text>
     </Card>
     {(contractor.isOwner ? hours : payments).length === 0 ? <Text style={ui.muted}>No recorded activity in this period.</Text> : null}
     {contractor.isOwner ? hours.map(item => <Card key={item.id}><Text style={ui.text}>{item.date} · {item.hours} hours · {money(Math.round(item.hours * item.hourlyRateCents))}</Text></Card>) : payments.map(payment => <Card key={payment.id}>
       <Text style={ui.text}>{payment.invoiceNumber || 'Invoice'} · {paymentDate(payment, snapshot.invoices)}</Text>
+      <Text style={ui.muted}>Customer invoice: {snapshot.invoices.find(invoice => invoice.id === payment.invoiceId)?.status || 'unavailable'}</Text>
       <Text style={ui.text}>{payment.hours} hours · {money(payment.amountCents)} · Contractor {payment.status === 'paid' ? 'paid' : 'unpaid'}</Text>
       <Button label={payment.status === 'paid' ? 'Mark contractor payout unpaid' : 'Mark contractor payout paid'} disabled={busy} onPress={() => { void run(async () => {
         await request(`/api/contractors/payments/${encodeURIComponent(payment.id)}`, { method: 'PATCH', body: { paid: payment.status !== 'paid' } }); await refresh();

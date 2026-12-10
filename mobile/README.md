@@ -132,10 +132,13 @@ work before closing the app or leaving it for a long time.
    biometric-protected, device-only Keychain storage; the app never stores the
    admin password.
    The app stays unlocked after setup if you keep it open.
-3. Backgrounding or manually locking the app hides admin screens. With biometrics
-   enabled, the app prompts automatically on launch and when you return from the
-   background. Unlock reads the protected credential and exchanges it for a
-   short-lived admin session before showing records. After a manual lock, tap the unlock
+3. Backgrounding or manually locking the app hides admin screens. After a successful
+   biometric scan, returning from the background within five minutes reopens the
+   app without another scan if the admin session is still valid. The window does
+   not extend on each return and is kept only in memory. Launching the app again,
+   session expiry, or a manual lock requires authentication. Unlock reads the
+   protected credential and exchanges it for a short-lived admin session before
+   showing records. After a manual lock, tap the unlock
    button to start authentication without leaving the app.
    The app waits for the iOS prompt to close before checking the saved session.
 4. Each successful biometric sign-in resets a 30-day inactivity limit. Signing
@@ -156,6 +159,8 @@ such as `StickmanHandyman_0014.pdf` and `StickmanHandyman_MC-014_Agreement.pdf`.
 The logo header has been removed. Overview lists unpaid invoices and ongoing jobs
 with tappable records and the total outstanding balance, plus separate **New
 invoice** and **New client** actions. The account-summary card is no longer shown.
+Contractor cards show unpaid payouts on customer-paid invoices and open the
+contractor's individual payout records.
 Tap the top navigation bubble to expand it and see all sections without
 scrolling. Use it to navigate between Overview, Clients, Invoices,
 Maintenance contracts, Labor contracts, Contractors, Gallery, and Account; there is no
@@ -178,6 +183,9 @@ filters scroll with each record list rather than occupying a fixed panel.
   automatically display server pricing, finalize jobs, mark paid/unpaid, remove eligible records,
   and share invoice PDFs or Stripe checkout links.
   New invoices start at **Select a client**, without choosing an account for you.
+  When a client has one address, new invoices omit a separate service address
+  and use the client address for contract matching. Additional addresses can be
+  selected; existing invoice service addresses are preserved when editing.
   Job name/description fields appear only when **Ongoing job** is selected.
   Compact **+ Contractor name** buttons add hours for that specific contractor;
   **+ Materials** and **+ Other** appear alongside them in the same action group.
@@ -190,6 +198,10 @@ filters scroll with each record list rather than occupying a fixed panel.
   combined into their total amount on edit without changing the saved total.
   Hours rows show **Hours**, with Remove aligned to the input; quarter-hour
   validation remains in effect. Existing hours can still be adjusted or removed.
+  The admin-only work log shows dated contractor-hour changes on ongoing jobs,
+  including corrections, and stays available after finalization. Dates default to
+  the save date and can be adjusted. Earlier changes cannot be reconstructed;
+  the log is informational and does not change billing or contract-hour pools.
   Contract selection shows
   maintenance coverage/tier or the labor project type/title, not contract numbers.
 - **Maintenance / Labor:** separate contract lists and editors, including custom
@@ -199,8 +211,9 @@ filters scroll with each record list rather than occupying a fixed panel.
   contracts. Signing links are shared manually; no email is sent.
 - **Contractors:** edit profiles and base rates, deactivate or remove eligible
   contractors, inspect yearly/quarterly/monthly earnings,
-  and independently mark contractor payouts paid/unpaid. Invoice payment status
-  determines earnings-summary totals, matching the web admin.
+  and independently mark contractor payouts paid/unpaid. Owner earnings follow
+  invoice payment status; contractor totals follow payout status. Recording a
+  payout does not transfer money.
   Contractor details do not offer invoice/job navigation; open records from
   **Invoices** or Overview instead.
 - **Account:** biometric setup/locking, API environment/payment setup information,

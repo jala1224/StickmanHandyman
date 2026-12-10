@@ -2,6 +2,10 @@ export type Session = { token: string; expiresAt: number; admin: { id: string; e
 export type Business = { id?: string; name: string; address: string };
 export type Client = { id: string; name: string; address: string; status: string; createdAt?: string; serviceAddresses?: string[]; businesses?: Business[]; clientLoginEnabled?: boolean; clientLoginEmail?: string | null };
 export type ContractorHours = { contractorId: string; hours: number; hourlyRateCents?: number };
+export type JobHoursLogEntry = {
+  id: string; date: string; recordedAt: string;
+  changes: { contractorId: string; contractorName: string; previousHours: number; hours: number; changeHours: number }[];
+};
 export type LineItem = { type: 'labor' | 'material' | 'package'; description: string; quantity: number; unitPriceCents: number };
 export type Invoice = {
   id: string; accountId: string; clientId?: string; invoiceNumber: string | null; issueDate: string;

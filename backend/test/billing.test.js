@@ -1083,6 +1083,64 @@ test('client merge refuses two logins or an active source subscription without r
   }
 });
 
+test('ongoing job hours changes are private, persistent, dated, and do not change invoice pricing', async () => {
+  const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
+  const { invoicesRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/invoices.js')));
+  const { getClientActivity } = await import(pathToFileURL(path.join(isolatedBackend, 'src/services/clientActivity.js')));
+  const { config } = await import(pathToFileURL(path.join(isolatedBackend, 'src/config.js')));
+  const client = store.createClient({ name: 'Work Log Client', address: '7 Work Log Street' });
+  const admin = store.issueAdminSession(store.getAdminUserByEmail(config.adminBootstrapEmail));
+  const clientSession = store.issueClientSession({ id: 'work-log-client', accountId: client.id, email: 'work-log@example.test' });
+  const job = store.createInvoice({ accountId: client.id, isOngoing: true, jobName: 'Work log job', contractorHours: [owner] });
+  const app = express();
+  app.use(express.json());
+  app.use('/invoices', invoicesRouter);
+  const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/invoices/${encodeURIComponent(job.id)}/work-log`;
+    const adminHeaders = { Authorization: `Bearer ${admin.token}`, 'Content-Type': 'application/json' };
+    assert.equal((await fetch(url)).status, 401);
+    assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${clientSession.token}` } })).status, 401);
+    let response = await fetch(url, { headers: adminHeaders });
+    let entries = (await response.json()).entries;
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].changes[0].changeHours, 1);
+    assert.match(entries[0].date, /^\d{4}-\d{2}-\d{2}$/);
+
+    store.updateInvoice(job.id, { contractorHours: [{ ...owner, hours: 2 }, first], lineItems: [] });
+    store.updateInvoice(job.id, { jobDescription: 'No hours changed' });
+    store.updateInvoice(job.id, { contractorHours: [{ ...owner, hours: 1.5 }, first], lineItems: [] });
+    entries = (await (await fetch(url, { headers: adminHeaders })).json()).entries;
+    assert.equal(entries.length, 3);
+    assert.deepEqual(entries[1].changes.map(item => item.changeHours), [1, 1]);
+    assert.equal(entries[2].changes[0].changeHours, -0.5);
+    const before = store.getInvoiceById(job.id).amountCents;
+    response = await fetch(`${url}/${entries[0].id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${clientSession.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ date: '2026-02-14' }) });
+    assert.equal(response.status, 401);
+    response = await fetch(`${url}/${entries[0].id}`, { method: 'PATCH', headers: adminHeaders, body: JSON.stringify({ date: '2026-02-31' }) });
+    assert.equal(response.status, 400);
+    response = await fetch(`${url}/${entries[0].id}`, { method: 'PATCH', headers: adminHeaders, body: JSON.stringify({ date: '2026-02-14' }) });
+    assert.equal(response.status, 200);
+    assert.equal(store.getInvoiceById(job.id).amountCents, before);
+    assert.equal(JSON.parse(readFileSync(path.join(isolatedBackend, 'data/contractors.json'), 'utf8')).ongoingJobHoursLog.find(item => item.id === entries[0].id).date, '2026-02-14');
+
+    assert.throws(() => store.updateInvoice(job.id, { isOngoing: false, contractId: 'missing-contract' }), /selected contract could not be found/i);
+    assert.equal(store.getInvoiceById(job.id).status, 'ongoing');
+    assert.equal(repository.getOngoingJobHoursLog(job.id).length, 3);
+    const invoice = store.updateInvoice(job.id, { isOngoing: false, contractorHours: [{ ...owner, hours: 2 }, first], lineItems: [] });
+    assert.equal(invoice.status, 'sent');
+    entries = (await (await fetch(url, { headers: adminHeaders })).json()).entries;
+    assert.equal(entries.length, 4);
+    assert.equal(entries[3].changes[0].changeHours, 0.5);
+    assert.equal(JSON.stringify(getClientActivity(client)).includes('changeHours'), false);
+    assert.equal(JSON.stringify(store.authorizeInvoicePaymentAccess({ invoiceId: invoice.id, clientToken: clientSession.token })).includes('changeHours'), false);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.deleteInvoice(job.id);
+    store.deleteClient(client.id);
+  }
+});
+
 test('mobile client activity uses bearer authentication and returns only the account records', async () => {
   const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
   const { clientAuthRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/client-auth.js')));
@@ -1404,19 +1462,88 @@ test('invoice edits preserve saved base pay rates and material lines', () => {
   }
 });
 
-test('paid invoice totals do not mark contractor payroll as paid', () => {
+test('contractor payroll totals follow payout status instead of customer invoice status', () => {
   const invoice = store.createInvoice({ accountId: 'client_1', contractorHours: [owner, first] });
   store.updateInvoice(invoice.id, { status: 'paid' });
   const payments = repository.getContractorPaymentTransactions().filter(entry => entry.invoiceId === invoice.id);
   const context = frontendContext({ adminInvoices: [invoice], payments });
-  const paid = vm.runInContext('summarizeContractorPayments(payments).values().next().value', context);
-  assert.equal(paid.paidCents, 5000);
-  assert.equal(paid.unpaidCents, 0);
-  assert.equal(payments[0].status, 'unpaid');
-  store.updateInvoice(invoice.id, { status: 'sent' });
   const unpaid = vm.runInContext('summarizeContractorPayments(payments).values().next().value', context);
   assert.equal(unpaid.paidCents, 0);
   assert.equal(unpaid.unpaidCents, 5000);
+  assert.equal(payments[0].status, 'unpaid');
+  repository.updateContractorPaymentStatus(payments[0].id, true);
+  store.updateInvoice(invoice.id, { status: 'sent' });
+  const paid = vm.runInContext('summarizeContractorPayments(payments).values().next().value', context);
+  assert.equal(paid.paidCents, 5000);
+  assert.equal(paid.unpaidCents, 0);
+  repository.updateContractorPaymentStatus(payments[0].id, false);
+  store.deleteInvoice(invoice.id);
+});
+
+test('contractor payout API persists manual status and protects paid invoice hours', async () => {
+  const { default: express } = await import(pathToFileURL(path.join(isolatedBackend, 'node_modules/express/index.js')));
+  const { config } = await import(pathToFileURL(path.join(isolatedBackend, 'src/config.js')));
+  const { contractorsRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/contractors.js')));
+  const { invoicesRouter } = await import(pathToFileURL(path.join(isolatedBackend, 'src/routes/invoices.js')));
+  const session = store.issueAdminSession(store.getAdminUserByEmail(config.adminBootstrapEmail));
+  const invoice = store.createInvoice({ accountId: 'client_1', contractorHours: [owner, first, second] });
+  const payment = repository.getContractorPaymentTransactions().find(entry => entry.invoiceId === invoice.id && entry.contractorId === first.contractorId);
+  const app = express();
+  app.use(express.json());
+  app.use('/contractors', contractorsRouter);
+  app.use('/invoices', invoicesRouter);
+  const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+  const send = (route, method, body, token = session.token) => fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+    method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  try {
+    const payoutPath = `/contractors/payments/${encodeURIComponent(payment.id)}`;
+    assert.equal((await send(payoutPath, 'PATCH', { paid: true }, '')).status, 401);
+    assert.equal((await send(payoutPath, 'PATCH', { paid: 'true' })).status, 400);
+    assert.equal((await send(payoutPath, 'PATCH', { paid: true })).status, 200);
+    const paidAt = payment.paidAt;
+    assert.equal((await send(payoutPath, 'PATCH', { paid: true })).status, 200);
+    assert.equal(payment.paidAt, paidAt);
+    const refreshed = await send('/contractors', 'GET');
+    assert.equal(refreshed.status, 200);
+    assert.equal((await refreshed.json()).payments.find(entry => entry.id === payment.id).status, 'paid');
+    const saved = JSON.parse(readFileSync(path.join(isolatedBackend, 'data/contractors.json'), 'utf8'));
+    assert.equal(saved.paymentTransactions.find(entry => entry.id === payment.id).status, 'paid');
+    assert.equal(payment.amountCents, 5000);
+
+    const invoicePath = `/invoices/${invoice.id}`;
+    const blocked = await send(invoicePath, 'PATCH', { contractorHours: [{ ...first, hours: 2 }] });
+    assert.equal(blocked.status, 409);
+    assert.match((await blocked.json()).error, /payout unpaid/i);
+    assert.equal(store.getInvoiceById(invoice.id).contractorHours.find(entry => entry.contractorId === first.contractorId).hours, 1);
+    assert.equal((await send(invoicePath, 'DELETE')).status, 409);
+    assert.equal((await send(invoicePath, 'PATCH', { contractorHours: [owner, first, { ...second, hours: 2 }] })).status, 200);
+    assert.equal(payment.status, 'paid');
+    assert.equal(payment.amountCents, 5000);
+    assert.equal((await send(payoutPath, 'PATCH', { paid: false })).status, 200);
+    assert.equal((await send(invoicePath, 'PATCH', { contractorHours: [{ ...first, hours: 2 }] })).status, 200);
+    assert.equal(payment.amountCents, 10000);
+    assert.equal((await send(invoicePath, 'DELETE')).status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('paid payout snapshots survive reconciliation and protect ongoing jobs', () => {
+  const job = store.createInvoice({ accountId: 'client_1', isOngoing: true, jobName: 'Payout job', contractorHours: [first] });
+  repository.ensureContractorPaymentTransactions(job);
+  const payment = repository.getContractorPaymentTransactions().find(entry => entry.invoiceId === job.id);
+  repository.updateContractorPaymentStatus(payment.id, true);
+  repository.ensureContractorPaymentTransactions({ ...job, contractorHours: [{ ...first, hours: 2 }] });
+  assert.equal(payment.hours, 1);
+  assert.equal(payment.amountCents, 5000);
+  repository.ensureContractorPaymentTransactions({ ...job, contractorHours: [] });
+  assert.ok(repository.getContractorPaymentTransactions().some(entry => entry.id === payment.id));
+  assert.throws(() => store.updateInvoice(job.id, { contractorHours: [] }), /payout unpaid/i);
+  assert.throws(() => store.deleteInvoice(job.id), /payout unpaid/i);
+  repository.updateContractorPaymentStatus(payment.id, false);
+  assert.ok(store.deleteInvoice(job.id).invoice);
 });
 
 test('contractor report dates follow invoice dates with legacy fallback', () => {
@@ -1797,6 +1924,42 @@ test('maintenance preview and saved crew invoice credit four hours at the owner 
   } finally {
     repository.updateContractor('contractor_owner', { hourlyRateCents: 8000 });
     if (invoice) store.deleteInvoice(invoice.id);
+    store.deleteContract(contract.id);
+    store.deleteClient(client.id);
+  }
+});
+
+test('single-address invoice omits the service address while matching and sharing contract hours', async () => {
+  const client = store.createClient({ name: 'Single Address', address: '1231 Local Road' });
+  const contract = store.createContract({
+    clientId: client.id, contractType: 'maintenance', status: 'active', packageType: 'custom',
+    billingCycle: 'monthly', startDate: '2026-10-01', serviceAddress: client.address,
+    packageRetainerHours: 2, packageRolloverHours: 0, packageDiscountPercent: 0,
+  });
+  store.updateContract(contract.id, { lastPaymentAt: '2026-10-02T12:00:00.000Z', nextPaymentDueAt: '2026-11-01T00:00:00.000Z' });
+  const input = { accountId: client.id, issueDate: '2026-10-10', serviceAddress: '', contractorHours: [owner] };
+  let firstInvoice;
+  let secondInvoice;
+  try {
+    const preview = store.previewInvoiceContractPricing(input);
+    firstInvoice = store.createInvoice(input);
+    assert.equal(firstInvoice.serviceAddress, null);
+    assert.equal(preview.contractId, contract.id);
+    assert.equal(firstInvoice.retainerCreditCents, 8000);
+    secondInvoice = store.createInvoice({ ...input, contractorHours: [{ ...owner, hours: 2 }] });
+    assert.equal(secondInvoice.includedHoursApplied, 1);
+    assert.equal(secondInvoice.amountCents, 8000);
+    const document = await PDFDocument.load(await pdf.generateInvoicePdfBuffer(firstInvoice, client));
+    document.registerFontkit(fontkit);
+    const font = await document.embedFont(readFileSync(path.join(temporaryRoot, 'fonts', 'stix-two-text-bold.ttf')), { features: { liga: false } });
+    const contents = document.getPage(0).node.Contents();
+    const streams = contents instanceof PDFArray ? contents.asArray() : [contents];
+    const decoded = streams.map(ref => document.context.lookup(ref)).filter(stream => stream instanceof PDFRawStream)
+      .map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+    assert.equal(decoded.split(`${font.encodeText(client.address).toString()} Tj`).length - 1, 1);
+  } finally {
+    if (firstInvoice) store.deleteInvoice(firstInvoice.id);
+    if (secondInvoice) store.deleteInvoice(secondInvoice.id);
     store.deleteContract(contract.id);
     store.deleteClient(client.id);
   }

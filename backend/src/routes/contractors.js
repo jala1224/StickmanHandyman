@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireAdmin } from '../middleware/auth.js';
 import { getInvoices, recordAudit } from '../services/store.js';
+import { withInvoicePaymentLock } from '../services/stripeCheckout.js';
 import {
   createContractor,
   createContractorTimeEntry,
@@ -80,26 +81,32 @@ contractorsRouter.get('/', requireAdmin, (req, res) => {
   });
 });
 
-contractorsRouter.patch('/payments/:paymentId', requireAdmin, (req, res) => {
+contractorsRouter.patch('/payments/:paymentId', requireAdmin, async (req, res, next) => {
   const parsed = z.object({ paid: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'A paid checkbox value is required.', details: parsed.error.flatten() });
   }
 
-  const payment = updateContractorPaymentStatus(req.params.paymentId, parsed.data.paid);
-  if (!payment) {
+  const existing = getContractorPaymentTransactions().find(payment => payment.id === req.params.paymentId);
+  if (!existing) {
     return res.status(404).json({ error: 'Contractor payment not found.' });
   }
 
-  recordAudit({
-    actorType: 'admin',
-    actorId: req.admin.id,
-    action: parsed.data.paid ? 'contractor.payment.paid' : 'contractor.payment.unpaid',
-    entityType: 'contractor_payment',
-    entityId: payment.id,
-  });
+  try {
+    const payment = await withInvoicePaymentLock(existing.invoiceId, () => updateContractorPaymentStatus(req.params.paymentId, parsed.data.paid));
+    if (!payment) return res.status(404).json({ error: 'Contractor payment not found.' });
+    recordAudit({
+      actorType: 'admin',
+      actorId: req.admin.id,
+      action: parsed.data.paid ? 'contractor.payment.paid' : 'contractor.payment.unpaid',
+      entityType: 'contractor_payment',
+      entityId: payment.id,
+    });
 
-  return res.json({ payment });
+    return res.json({ payment });
+  } catch (error) {
+    return next(error);
+  }
 });
 
 contractorsRouter.post('/', requireAdmin, (req, res) => {

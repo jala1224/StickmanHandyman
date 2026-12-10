@@ -1,6 +1,8 @@
     let invoiceContractPreviewSequence = 0;
     let invoiceContractPreviewTimer = null;
     let invoiceContractPricingReady = true;
+    let viewedHoursLogInvoiceId = null;
+    let hoursLogLoadSequence = 0;
 
     function setInvoiceContractPricingReady(ready) {
         invoiceContractPricingReady = ready;
@@ -147,6 +149,7 @@
                 <td><div class="invoice-table-actions">
                     ${invoice.status !== 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-view-invoice="${esc(invoice.id)}">View</button>` : ''}
                     ${invoice.status === 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-finalize-invoice="${esc(invoice.id)}">Create Invoice</button>` : ''}
+                    <button class="admin-btn admin-btn-sm admin-btn-ghost" data-view-invoice-hours-log="${esc(invoice.id)}">Work Log</button>
                     ${invoice.status !== 'paid' && invoice.status !== 'void' ? `
                     <button class="admin-btn admin-btn-sm admin-btn-ghost" data-edit-invoice="${esc(invoice.id)}">Edit</button>
                     ${invoice.status !== 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-entity="invoice" data-id="${esc(invoice.id)}" data-status="paid">Mark Paid</button>` : ''}
@@ -160,6 +163,7 @@
             const actions = `
                 ${invoice.status !== 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-view-invoice="${esc(invoice.id)}">View</button>` : ''}
                 ${invoice.status === 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-finalize-invoice="${esc(invoice.id)}">Create Invoice</button>` : ''}
+                <button class="admin-btn admin-btn-sm admin-btn-ghost" data-view-invoice-hours-log="${esc(invoice.id)}">Work Log</button>
                 ${invoice.status !== 'paid' && invoice.status !== 'void' ? `
                     <button class="admin-btn admin-btn-sm admin-btn-ghost" data-edit-invoice="${esc(invoice.id)}">Edit</button>
                     ${invoice.status !== 'ongoing' ? `<button class="admin-btn admin-btn-sm admin-btn-ghost" data-entity="invoice" data-id="${esc(invoice.id)}" data-status="paid">Mark Paid</button>` : ''}
@@ -230,6 +234,79 @@
             : `Edit ${invoice.invoiceNumber}`;
         $('invoice-submit-button').textContent = invoice.status === 'ongoing' ? 'Save Ongoing Job' : 'Update Invoice';
         openModal('modal-new-invoice');
+    }
+
+    function openInvoiceHoursLog(invoiceId) {
+        const invoice = adminInvoices.find((entry) => entry.id === invoiceId);
+        if (!invoice) return;
+        viewedHoursLogInvoiceId = invoice.id;
+        $('invoice-hours-log-title').textContent = `Work log · ${invoice.invoiceNumber || invoice.jobName || 'Invoice'}`;
+        openModal('modal-invoice-hours-log');
+        void loadInvoiceHoursLog(invoice);
+    }
+
+    async function loadInvoiceHoursLog(invoice) {
+        const container = $('invoice-hours-log');
+        const sequence = ++hoursLogLoadSequence;
+        const isCurrent = () => viewedHoursLogInvoiceId === invoice.id
+            && sequence === hoursLogLoadSequence
+            && !$('modal-invoice-hours-log').classList.contains('hidden');
+        container.textContent = 'Loading admin work log...';
+        try {
+            const response = await apiFetch(`/api/invoices/${encodeURIComponent(invoice.id)}/work-log`);
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.error || 'Unable to load the work log.');
+            if (!isCurrent()) return;
+            container.innerHTML = `${payload.entries.length ? payload.entries.map((entry) => `
+                    <div class="invoice-item-row">
+                        <label class="invoice-item-inline-label">Work date
+                            <input type="date" data-log-date="${esc(entry.id)}" value="${esc(entry.date)}" required>
+                        </label>
+                        <span>${entry.changes.map((change) => `${esc(change.contractorName)}: ${change.changeHours > 0 ? '+' : ''}${Number(change.changeHours)} hours`).join('<br>')}</span>
+                        <span data-log-message aria-live="polite"></span>
+                    </div>`).join('') : '<p class="portal-helper">No hours changes recorded yet. Older changes are not available.</p>'}
+                `;
+            container.querySelectorAll('[data-log-date]').forEach((input) => {
+                let savedDate = input.value;
+                input.addEventListener('change', async () => {
+                    const message = input.closest('.invoice-item-row').querySelector('[data-log-message]');
+                    message.classList.remove('admin-message-error');
+                    if (!input.value) {
+                        input.value = savedDate;
+                        message.classList.add('admin-message-error');
+                        message.textContent = 'Enter a valid work date.';
+                        return;
+                    }
+                    input.disabled = true;
+                    message.textContent = 'Saving...';
+                    try {
+                        const result = await apiFetch(`/api/invoices/${encodeURIComponent(invoice.id)}/work-log/${encodeURIComponent(input.dataset.logDate)}`, {
+                            method: 'PATCH', body: JSON.stringify({ date: input.value }),
+                        });
+                        const data = await result.json();
+                        if (!result.ok) throw new Error(data.error || 'Unable to save the date.');
+                        savedDate = input.value;
+                        message.textContent = 'Saved.';
+                    } catch (error) {
+                        input.value = savedDate;
+                        message.classList.add('admin-message-error');
+                        message.textContent = error.message || 'Unable to save the date.';
+                    } finally {
+                        input.disabled = false;
+                    }
+                });
+            });
+        } catch (error) {
+            if (isCurrent()) {
+                container.textContent = error.message || 'Unable to load the work log.';
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'admin-btn admin-btn-sm admin-btn-ghost';
+                retry.textContent = 'Retry work log';
+                retry.addEventListener('click', () => { void loadInvoiceHoursLog(invoice); });
+                container.append(retry);
+            }
+        }
     }
 
     async function deleteInvoice(invoiceId) {

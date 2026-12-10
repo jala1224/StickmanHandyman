@@ -65,6 +65,17 @@ Fresh contractor storage initializes all required collections, including `paymen
 - Invoice PDFs use the selected business name/address for billing while retaining the client account. Portfolio maintenance contracts can match the client’s home, service, and associated business addresses.
 - Invoice PDF subtotal, retainer-credit and discount amounts omit currency symbols. Subtotal appears only when a retainer credit or discount is deducted. Downloads render the current layout from invoice data instead of serving older saved PDFs; saved files remain available for invoice numbering and archival storage.
 - Ongoing jobs are created through `POST /api/invoices` with `isOngoing: true` and a `jobName`; they have no invoice number or PDF until patched with `isOngoing: false`.
+- Ongoing job contractor-hour changes are saved in a private admin work log.
+  `GET /api/invoices/:invoiceId/work-log` returns the entries and
+  `PATCH /api/invoices/:invoiceId/work-log/:entryId` accepts a corrected
+  `{"date":"YYYY-MM-DD"}`. Each entry records the save date and per-contractor
+  increases or decreases; a decrease may be a correction, not negative work.
+  Dates can be adjusted without changing the original recorded timestamp. Older
+  changes cannot be reconstructed, and the log remains available to admins
+  after finalization. It does not change invoice pricing, allocate retainer
+  hours, reserve contract hours, or verify payments. It is not included in
+  customer responses or invoice PDFs. On the admin website, open it with
+  **Work Log** on the invoice table; date changes save automatically.
 - `POST /api/invoices/:invoiceId/lookup-access`
 - `GET /api/contracts`
 - `POST /api/contracts`
@@ -78,6 +89,7 @@ Fresh contractor storage initializes all required collections, including `paymen
 - Admins can manually record the current maintenance billing cycle as paid with `POST /api/contracts/:contractId/record-payment` and undo a manual record with `POST /api/contracts/:contractId/undo-manual-payment`. Undo restores the previous payment date, amount, and due date; it cannot reverse a Stripe payment. The admin tracker offers Mark Paid/Mark Unpaid without confirmation pop-ups. Recording a payment stores the scheduled cycle amount/date, advances overdue due dates, and rejects duplicate payments or active autopay subscriptions. Labor contracts continue to use their invoice-progress tracking.
 - Maintenance retainer-hour pools are eligible only after payment is recorded for the invoice’s billing period. Invoices created before that period is paid receive no retainer-hour credit and do not consume the pool later; the period discount behavior is unchanged.
 - Each included maintenance hour credits up to the owner's hourly rate, capped by the labor billed for that hour. The remaining labor receives any package percentage discount. Invoice edits use the owner's saved invoice rate when available; otherwise they use the current owner rate.
+- Contractor payout records are separate from customer invoice payments. Admins can mark each contractor's invoice payout paid or unpaid after paying them outside the app; no money is transferred. On the admin website, use **Payouts** beside a subcontractor to review and update their invoice payouts. The mobile overview counts unpaid payouts as owed only when the customer invoice is paid. Existing payout statuses are preserved for manual review. Mark a payout unpaid before changing its contractor hours or deleting its invoice.
 - Signed-in clients can start a one-cycle payment with `POST /api/contracts/:contractId/checkout-session` and `{"autopay":false}`.
 - Signed-in clients can start recurring billing with the same endpoint and `{"autopay":true}`; the interval follows the contract's monthly, quarterly, or annual billing cycle.
 - Clients without a login can use `POST /api/contracts/:contractId/checkout-session/lookup` with a valid `lookupAccessToken` and `autopay: true` to enroll in the same recurring billing. Omitting `autopay` keeps the one-time payment flow.

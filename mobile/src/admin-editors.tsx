@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import type { RequestOptions } from './api';
 import type { Client, Contract, Contractor, ContractorHours, Invoice, LineItem, Snapshot } from './models';
-import { accountId, contractLabel, localDate, matchingContracts, money, parseAmount, parseHours, parsePercent, serviceAddresses, validateDate } from './admin-data';
+import { accountId, contractLabel, invoiceAddressState, localDate, matchingContracts, money, parseAmount, parseHours, parsePercent, serviceAddresses, validateDate } from './admin-data';
 import { Button, Card, Choose, Field, Pending, Toggle, ui } from './admin-controls';
 import { parseClientAddress, saveClientAddress, stateCodes } from './client-address';
 import type { AddressParts } from './client-address';
@@ -132,7 +132,8 @@ export function InvoiceEditor({ invoice, snapshot, locked, ...props }: FormProps
   type Pricing = { amountCents: number; subtotalCents: number; includedHoursApplied?: number; contractPooledHoursEligible?: boolean };
   const [preview, setPreview] = useState<{ draft: string; pricing?: Pricing; error?: string } | null>(null);
   const { busy, error, save } = useSave(props);
-  const contracts = matchingContracts(snapshot.contracts, clientId, address, date);
+  const addressState = invoiceAddressState(client, address, invoice);
+  const contracts = matchingContracts(snapshot.contracts, clientId, addressState.effectiveAddress, date);
   function body(forPricing = false) {
     if (!clientId || !address.trim()) throw new Error('Select a client and enter a service address.');
     if (!forPricing && ongoing && !jobName.trim()) throw new Error('Ongoing jobs require a job name.');
@@ -144,7 +145,7 @@ export function InvoiceEditor({ invoice, snapshot, locked, ...props }: FormProps
     });
     const legacy = invoice && !Array.isArray(invoice.contractorHours) && !hours.length;
     return {
-      accountId: clientId, billingBusinessId: businessId || null, issueDate: validateDate(date), serviceAddress: address.trim(),
+      accountId: clientId, billingBusinessId: businessId || null, issueDate: validateDate(date), serviceAddress: addressState.serviceAddress,
       ...(!forPricing && ongoing ? { jobName: jobName.trim(), jobDescription: jobDescription.trim() } : {}),
       isOngoing: ongoing, contractId: ongoing ? null : contractId || contracts[0]?.id || null,
       ...(legacy ? {} : { contractorHours }), lineItems,
@@ -176,10 +177,12 @@ export function InvoiceEditor({ invoice, snapshot, locked, ...props }: FormProps
     return body();
   }
   return <>
-    <Choose label="Client" value={clientId} options={[{ value: '', label: 'Select a client' }, ...snapshot.clients.map(item => ({ value: item.id, label: item.name }))]} onChange={value => { setClientId(value); setAddress(snapshot.clients.find(item => item.id === value)?.address || ''); setBusinessId(''); setContractId(''); }} />
+    <Choose label="Client" value={clientId} options={[{ value: '', label: 'Select a client' }, ...snapshot.clients.map(item => ({ value: item.id, label: item.name }))]} onChange={value => { setClientId(value); setAddress((invoice && accountId(invoice) === value ? invoice.serviceAddress : '') || snapshot.clients.find(item => item.id === value)?.address || ''); setBusinessId(''); setContractId(''); }} />
     <Choose label="Bill to" disabled={!client} value={businessId} options={[{ value: '', label: client?.name || 'Select a client first' }, ...(client?.businesses || []).filter(item => item.id).map(item => ({ value: item.id!, label: item.name }))]} onChange={setBusinessId} />
+    {addressState.showSelector ? <>
     <Choose label="Saved service addresses" disabled={!client} value={address} options={[...new Set([address, ...serviceAddresses(client)])].filter(Boolean).map(value => ({ value, label: value }))} onChange={value => { setAddress(value); setContractId(''); }} />
     <Field label="Service address" value={address} multiline onChangeText={value => { setAddress(value); setContractId(''); }} />
+    </> : null}
     <Field label="Issue date (YYYY-MM-DD)" value={date} onChangeText={setDate} />
     {(!invoice || invoice.status === 'ongoing') ? <Toggle label="Ongoing job (not yet invoiced)" value={ongoing} onChange={setOngoing} /> : null}
     {ongoing ? <>

@@ -1108,6 +1108,12 @@
             return;
         }
 
+        const workLogButton = event.target.closest('[data-view-invoice-hours-log]');
+        if (workLogButton) {
+            openInvoiceHoursLog(workLogButton.dataset.viewInvoiceHoursLog);
+            return;
+        }
+
         const deleteButton = event.target.closest('[data-delete-invoice]');
         if (deleteButton) {
             deleteInvoice(deleteButton.dataset.deleteInvoice);
@@ -1151,6 +1157,18 @@
         const deleteContractorButton = event.target.closest('[data-delete-contractor]');
         if (deleteContractorButton) {
             deleteContractorRecord(deleteContractorButton.dataset.deleteContractor);
+            return;
+        }
+
+        const viewContractorPayoutsButton = event.target.closest('[data-view-contractor-payouts]');
+        if (viewContractorPayoutsButton) {
+            openContractorPayouts(viewContractorPayoutsButton.dataset.viewContractorPayouts);
+            return;
+        }
+
+        const toggleContractorPayoutButton = event.target.closest('[data-toggle-contractor-payout]');
+        if (toggleContractorPayoutButton) {
+            void toggleContractorPayout(toggleContractorPayoutButton.dataset.toggleContractorPayout);
             return;
         }
 

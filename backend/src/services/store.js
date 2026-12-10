@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { config } from '../config.js';
 import { getHighestSavedInvoiceNumber } from './invoicePdf.js';
-import { buildContractorHourTiers, calculateContractorLaborEstimate, createOngoingJob, deleteOngoingJob, getContractorById, getOngoingJobById, getOngoingJobs, removeContractorInvoiceHours, saveContractorInvoiceHours, updateOngoingJob } from './contractorRepository.js';
+import { buildContractorHourTiers, calculateContractorLaborEstimate, createOngoingJob, deleteOngoingJob, getContractorById, getContractorPaymentTransactions, getOngoingJobById, getOngoingJobs, removeContractorInvoiceHours, removeOngoingJobHoursLog, saveContractorInvoiceHours, updateOngoingJob } from './contractorRepository.js';
 import { loadBusinessData, saveBusinessData } from './businessRepository.js';
 import { loadClientUsers, saveClientUsers } from './clientUserRepository.js';
 import { getInvoiceContractPricingInput } from './contractInvoiceBilling.js';
@@ -11,6 +11,12 @@ const todayLocalDate = () => {
   const date = new Date();
   const offsetDate = new Date(date.getTime() - (date.getTimezoneOffset() * 60_000));
   return offsetDate.toISOString().slice(0, 10);
+};
+const todayWorkLogDate = () => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date()).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
 };
 
 const defaultAccounts = [
@@ -590,7 +596,24 @@ export function getInvoiceById(invoiceId) {
   return invoices.find((invoice) => invoice.id === invoiceId) ?? getOngoingJobById(invoiceId);
 }
 
+export function assertInvoicePayoutsCanChange(invoiceId, changes = null) {
+  const invoice = getInvoiceById(invoiceId);
+  if (!invoice) return;
+  const paidPayments = getContractorPaymentTransactions().filter(payment => payment.invoiceId === invoiceId && payment.status === 'paid');
+  if (!paidPayments.length) return;
+  if (changes && !Array.isArray(changes.contractorHours)) return;
+  const nextHours = changes ? normalizeContractorHours(changes.contractorHours, invoice.contractorHours || []) : [];
+  for (const payment of paidPayments) {
+    const previous = (invoice.contractorHours || []).find(entry => entry.contractorId === payment.contractorId);
+    const next = nextHours.find(entry => entry.contractorId === payment.contractorId);
+    if (!previous || !next || previous.hours !== next.hours || previous.hourlyRateCents !== next.hourlyRateCents) {
+      throw Object.assign(new Error('Mark the contractor payout unpaid before changing or deleting its invoice hours.'), { statusCode: 409 });
+    }
+  }
+}
+
 export function deleteInvoice(invoiceId) {
+  assertInvoicePayoutsCanChange(invoiceId);
   const ongoingJob = getOngoingJobById(invoiceId);
   if (ongoingJob) {
     if (!deleteOngoingJob(invoiceId)) {
@@ -613,6 +636,7 @@ export function deleteInvoice(invoiceId) {
   invoices.splice(invoiceIndex, 1);
   saveBusinessData({ clients: accounts, invoices });
   removeContractorInvoiceHours(invoiceId);
+  removeOngoingJobHoursLog(invoiceId);
   return { invoice };
 }
 
@@ -772,7 +796,7 @@ export function createInvoice(input) {
   };
 
   if (isOngoing) {
-    return createOngoingJob(invoice);
+    return createOngoingJob(invoice, todayWorkLogDate());
   }
 
   resolveInvoiceContractPricing(invoice, input.amountCents);
@@ -784,11 +808,14 @@ export function createInvoice(input) {
 }
 
 export function updateInvoice(invoiceId, changes) {
-  const invoice = getInvoiceById(invoiceId);
-  if (!invoice) {
+  const existingInvoice = getInvoiceById(invoiceId);
+  if (!existingInvoice) {
     return null;
   }
 
+  assertInvoicePayoutsCanChange(invoiceId, changes);
+  const invoice = existingInvoice.status === 'ongoing' ? structuredClone(existingInvoice) : existingInvoice;
+  const previousHours = invoice.status === 'ongoing' ? invoice.contractorHours || [] : null;
   const finalizeOngoingJob = invoice.status === 'ongoing' && changes.isOngoing === false;
   const previousAccountId = invoice.accountId || invoice.clientId;
   if (typeof changes.accountId === 'string') {
@@ -867,14 +894,14 @@ export function updateInvoice(invoiceId, changes) {
 
   invoice.updatedAt = nowIso();
   if (invoice.status === 'ongoing' && !finalizeOngoingJob) {
-    return updateOngoingJob(invoiceId, invoice) || invoice;
+    return updateOngoingJob(invoiceId, invoice, previousHours, todayWorkLogDate()) || invoice;
   }
   if (finalizeOngoingJob) {
     invoice.invoiceNumber = getNextInvoiceNumber();
     invoice.isOngoing = false;
     invoice.status = 'sent';
-    deleteOngoingJob(invoiceId);
     resolveInvoiceContractPricing(invoice, changes.amountCents);
+    deleteOngoingJob(invoiceId, { previousHours, nextHours: invoice.contractorHours, logDate: todayWorkLogDate(), keepHoursLog: true });
     invoices.push(invoice);
     saveContractorInvoiceHours(invoice);
   } else if (invoice.status !== 'ongoing' && Array.isArray(changes.contractorHours)) {

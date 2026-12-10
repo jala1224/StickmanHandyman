@@ -10,6 +10,123 @@ import { apiErrorHandler, apiRequestContext, denyPrivateStaticPaths } from '../s
 
 const source = readFileSync(new URL('../../portal-shared.js', import.meta.url), 'utf8');
 
+test('work log automatically saves date changes and restores dates on failure', async () => {
+  const classes = new Set();
+  const message = {
+    textContent: '',
+    classList: { add: value => classes.add(value), remove: value => classes.delete(value) },
+  };
+  let onChange;
+  const input = {
+    value: '2026-01-01', dataset: { logDate: 'entry/1' }, disabled: false,
+    addEventListener: (type, handler) => { if (type === 'change') onChange = handler; },
+    closest: () => ({ querySelector: () => message }),
+  };
+  const container = {
+    innerHTML: '', textContent: '',
+    querySelectorAll: selector => selector === '[data-log-date]' ? [input] : [],
+  };
+  const requests = [];
+  let finishSave;
+  const context = vm.createContext({
+    $: id => id === 'invoice-hours-log' ? container : { classList: { contains: () => false } },
+    esc: String,
+    apiFetch: (url, options) => {
+      if (!options) return Promise.resolve({
+        ok: true, json: async () => ({ entries: [{ id: 'entry/1', date: input.value, changes: [] }] }),
+      });
+      requests.push({ url, options });
+      return new Promise(resolve => { finishSave = resolve; });
+    },
+  });
+  vm.runInContext(readFileSync(new URL('../../js/admin/invoices.js', import.meta.url), 'utf8'), context);
+  await vm.runInContext("viewedHoursLogInvoiceId = 'job/1'; loadInvoiceHoursLog({ id: 'job/1' });", context);
+  assert.doesNotMatch(container.innerHTML, /Hours changes are recorded|Save date/);
+
+  input.value = '2026-01-02';
+  const saving = onChange();
+  assert.equal(input.disabled, true);
+  assert.equal(requests[0].url, '/api/invoices/job%2F1/work-log/entry%2F1');
+  assert.equal(JSON.parse(requests[0].options.body).date, '2026-01-02');
+  finishSave({ ok: true, json: async () => ({}) });
+  await saving;
+  assert.equal(input.disabled, false);
+  assert.equal(message.textContent, 'Saved.');
+
+  input.value = '2026-01-03';
+  const failing = onChange();
+  finishSave({ ok: false, json: async () => ({ error: 'Could not save date.' }) });
+  await failing;
+  assert.equal(input.value, '2026-01-02');
+  assert.equal(message.textContent, 'Could not save date.');
+  assert.ok(classes.has('admin-message-error'));
+
+  input.value = '';
+  await onChange();
+  assert.equal(input.value, '2026-01-02');
+  assert.equal(message.textContent, 'Enter a valid work date.');
+  assert.equal(requests.length, 2);
+});
+
+test('contractor payouts show all invoices and update paid status without changing it on failure', async () => {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      value: '', innerHTML: '', textContent: '', hidden: false,
+      classList: { contains: () => false },
+    });
+    return elements.get(id);
+  };
+  element('contractor-tax-year').value = '2026';
+  element('contractor-tax-period').value = 'year';
+  const requests = [];
+  let saveError = false;
+  const context = vm.createContext({
+    $: element,
+    esc: value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+    formatCurrency: value => `$${(Number(value || 0) / 100).toFixed(2)}`,
+    clientName: () => 'Client',
+    mobileRecordCard: (name, badge, summary, rows, actions) => actions,
+    openModal() {},
+    setMsg: (id, value) => { element(id).textContent = value; },
+    setPageMessage: value => { element('page-error').textContent = value; },
+    allContractors: [{ id: 'sub', name: 'Sub', status: 'active' }, { id: 'owner', name: 'Owner', status: 'active', isOwner: true }],
+    adminInvoices: [{ id: 'invoice-1', invoiceNumber: 'INV-1', issueDate: '2026-01-01', status: 'sent' }],
+    ownerHourEntries: [],
+    contractorPayments: [
+      { id: 'p/1', contractorId: 'sub', invoiceId: 'invoice-1', invoiceNumber: 'INV-1', date: '2026-01-01', hours: 2, amountCents: 5000, status: 'unpaid' },
+      { id: 'p2', contractorId: 'sub', invoiceId: 'older', invoiceNumber: 'INV-2', date: '2024-01-01', hours: 1, amountCents: 2500, status: 'paid' },
+      { id: 'p3', contractorId: 'other', invoiceId: 'other', invoiceNumber: 'OTHER', status: 'unpaid' },
+    ],
+    apiFetch: async (url, options) => {
+      requests.push({ url, options });
+      if (saveError) return { ok: false, json: async () => ({ error: 'Payout save failed.' }) };
+      return { ok: true, json: async () => ({ payment: { ...context.contractorPayments[0], status: JSON.parse(options.body).paid ? 'paid' : 'unpaid' } }) };
+    },
+  });
+  vm.runInContext(readFileSync(new URL('../../js/admin/contractors.js', import.meta.url), 'utf8'), context);
+  vm.runInContext("renderContractorsTable(); openContractorPayouts('sub');", context);
+  assert.match(element('contractors-tbody').innerHTML, /data-view-contractor-payouts="sub"/);
+  assert.doesNotMatch(element('contractors-tbody').innerHTML, /data-view-contractor-payouts="owner"/);
+  assert.match(element('mobile-contractors-list').innerHTML, /data-view-contractor-payouts="sub"/);
+  assert.match(element('contractor-payouts-list').innerHTML, /INV-1/);
+  assert.match(element('contractor-payouts-list').innerHTML, /INV-2/);
+  assert.doesNotMatch(element('contractor-payouts-list').innerHTML, /OTHER/);
+  assert.match(element('contractor-payouts-list').innerHTML, /Customer invoice: sent/);
+
+  await vm.runInContext("toggleContractorPayout('p/1')", context);
+  assert.equal(requests[0].url, '/api/contractors/payments/p%2F1');
+  assert.equal(JSON.parse(requests[0].options.body).paid, true);
+  assert.equal(context.contractorPayments[0].status, 'paid');
+  assert.match(element('contractor-payouts-list').innerHTML, /Mark Unpaid/);
+
+  saveError = true;
+  await vm.runInContext("toggleContractorPayout('p/1')", context);
+  assert.equal(JSON.parse(requests[1].options.body).paid, false);
+  assert.equal(context.contractorPayments[0].status, 'paid');
+  assert.equal(element('msg-contractor-payouts').textContent, 'Payout save failed.');
+});
+
 test('admin startup binds contract and contractor creation buttons and Cancel dismissal', async () => {
   const html = readFileSync(new URL('../../portal-admin.html', import.meta.url), 'utf8');
   const elements = new Map();
@@ -136,6 +253,28 @@ test('admin startup binds contract and contractor creation buttons and Cancel di
   assert.equal(context.views.length, 1);
   assert.equal(context.views[0].id, 'maintenance/id');
   assert.equal(context.views[0].type, 'contract');
+
+  context.workLogViews = [];
+  vm.runInContext(`
+    adminInvoices = [{ id: 'job-id', status: 'ongoing', jobName: 'Job', issueDate: '2026-01-01', amountCents: 0 },
+      { id: 'paid-id', status: 'paid', invoiceNumber: 'INV-1', issueDate: '2026-01-01', amountCents: 100 }];
+    openInvoiceHoursLog = id => { workLogViews.push(id); };
+    renderInvoicesTable();
+  `, context);
+  for (const id of ['job-id', 'paid-id']) {
+    assert.ok(elements.get('invoices-tbody').innerHTML.includes(`data-view-invoice-hours-log="${id}"`));
+    assert.ok(elements.get('mobile-invoices-list').innerHTML.includes(`data-view-invoice-hours-log="${id}"`));
+  }
+  const workLogTarget = { dataset: { viewInvoiceHoursLog: 'job-id' }, closest: selector => selector === '[data-view-invoice-hours-log]' ? workLogTarget : null };
+  for (const handler of documentListeners.get('click') || []) handler({ target: workLogTarget });
+  assert.deepEqual(context.workLogViews, ['job-id']);
+  context.payoutViews = [];
+  vm.runInContext('openContractorPayouts = id => payoutViews.push(id);', context);
+  const payoutTarget = { dataset: { viewContractorPayouts: 'sub-id' }, closest: selector => selector === '[data-view-contractor-payouts]' ? payoutTarget : null };
+  for (const handler of documentListeners.get('click') || []) handler({ target: payoutTarget });
+  assert.deepEqual(context.payoutViews, ['sub-id']);
+  const invoiceForm = html.slice(html.indexOf('<form id="form-new-invoice"'), html.indexOf('</form>', html.indexOf('<form id="form-new-invoice"')));
+  assert.doesNotMatch(invoiceForm, /id="invoice-hours-log"/);
 
   context.savedContracts = [];
   context.FormData = class {

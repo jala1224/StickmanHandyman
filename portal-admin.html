@@ -10,7 +10,7 @@
     <noscript><link rel="stylesheet" href="styles.css?v=20261007"></noscript>
     <link rel="stylesheet" href="css/pdf-viewer.css?v=20261025d">
     <link rel="stylesheet" href="css/navigation.css?v=20261019">
-    <link rel="stylesheet" href="css/portal-admin.css?v=gallery-editor-4">
+    <link rel="stylesheet" href="css/portal-admin.css?v=payouts-1">
 </head>
 <body class="admin-page">
 <div class="topnav">
@@ -445,6 +445,28 @@
     </div>
 </div>
 
+<div id="modal-invoice-hours-log" class="admin-modal-backdrop hidden">
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-hours-log-title">
+        <h3 id="invoice-hours-log-title">Admin work log</h3>
+        <section id="invoice-hours-log" aria-live="polite"></section>
+        <div class="admin-modal-actions">
+            <button type="button" class="admin-btn admin-btn-ghost" data-close-modal="modal-invoice-hours-log">Close</button>
+        </div>
+    </div>
+</div>
+
+<div id="modal-contractor-payouts" class="admin-modal-backdrop hidden">
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-labelledby="contractor-payouts-title">
+        <h3 id="contractor-payouts-title">Contractor payouts</h3>
+        <p class="portal-helper">Record payments made outside the app. This does not send money.</p>
+        <div id="contractor-payouts-list" class="invoice-items-container"></div>
+        <p id="msg-contractor-payouts" class="admin-message" aria-live="polite"></p>
+        <div class="admin-modal-actions">
+            <button type="button" class="admin-btn admin-btn-ghost" data-close-modal="modal-contractor-payouts">Close</button>
+        </div>
+    </div>
+</div>
+
 <div id="modal-new-contract" class="admin-modal-backdrop hidden">
     <div class="admin-modal">
         <h3 id="contract-modal-title">New Contract</h3>
@@ -594,10 +616,10 @@
 
 <script src="portal-shared.js?v=20261007"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="js/admin/invoices.js?v=20261122a"></script>
-<script src="js/admin/contractors.js?v=20261019"></script>
+<script src="js/admin/invoices.js?v=work-log-3"></script>
+<script src="js/admin/contractors.js?v=payouts-1"></script>
 <script src="js/admin/clients.js?v=20261108f"></script>
     <script src="js/admin/contracts.js?v=20261108w"></script>
-<script src="js/portal-admin.js?v=gallery-editor-6"></script>
+<script src="js/portal-admin.js?v=payouts-1"></script>
 </body>
 </html>

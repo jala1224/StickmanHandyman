@@ -11,7 +11,8 @@ const gallery = readFileSync(new URL('../src/gallery-workspace.tsx', import.meta
 
 test('automatic biometric unlock is consumed before prompting and password recovery follows failure', () => {
   assert.match(app, /getItemAsync\(BIOMETRIC_ENABLED_KEY\)[\s\S]*?setAutoUnlockPending\(true\); lock\(true\)/);
-  assert.match(app, /if \(biometricEnabled && state === 'background'\) \{[\s\S]*?lock\(true\);\s*if \(!unlockRunning\.current\) setAutoUnlockPending\(true\)/);
+  assert.match(app, /if \(biometricEnabled && state === 'background'\) \{[\s\S]*?biometricGrace\.current\.background\(!lockedRef\.current, unlockRunning\.current, sessionRef\.current, Date\.now\(\)\)[\s\S]*?lock\(true\)[\s\S]*?setAutoUnlockPending\(!resumeWithoutScan\)/);
+  assert.match(app, /biometricGrace\.current\.foreground\(sessionRef\.current, Date\.now\(\)\)[\s\S]*?resume === 'resume'[\s\S]*?lock\(false\)[\s\S]*?resume === 'authenticate'[\s\S]*?setAutoUnlockPending\(true\)/);
   assert.match(app, /if \(!starting && biometricEnabled && locked && foregroundActive && autoUnlockPending && !busy\) \{\s*void automaticUnlock\(\)/);
   const unlock = app.slice(app.indexOf('async function unlockSession()'), app.indexOf('async function signIn()'));
   assert.match(unlock, /setAutoUnlockPending\(false\)[\s\S]*?getItemAsync\(BIOMETRIC_SESSION_KEY, biometricOptions\)/);
@@ -22,7 +23,7 @@ test('automatic biometric unlock is consumed before prompting and password recov
 
 test('ordinary session expiry keeps biometric access and respects a manual lock', () => {
   const expiry = app.slice(app.indexOf('async function expireSession()'), app.indexOf('  useEffect(() => {'));
-  assert.match(expiry, /if \(biometricEnabled\)[\s\S]*?if \(!lockedRef\.current\) setAutoUnlockPending\(true\)[\s\S]*?lock\(true\)/);
+  assert.match(expiry, /if \(biometricEnabled\)[\s\S]*?if \(!lockedRef\.current \|\| backgroundResumePending\) setAutoUnlockPending\(true\)[\s\S]*?lock\(true\)/);
   assert.doesNotMatch(expiry, /BIOMETRIC_SESSION_KEY|BIOMETRIC_ENABLED_KEY/);
   assert.match(app, /const clearOnExpiry = useEffectEvent\(expireSession\)/);
   assert.match(app, /failure\.status === 401 && sessionRef\.current\?\.token === active\.token\) await expireSession\(\)/);
@@ -136,6 +137,16 @@ test('contractor hour shortcuts are individual compact buttons and preserve the 
   assert.match(hours, /label="Hours"/);
   assert.doesNotMatch(hours, /Hours \(0\.25/);
   assert.match(controls, /inputRow: \{ flexDirection: 'row', alignItems: 'flex-end'/);
+});
+
+test('admin invoice work log loads and saves dates separately from invoice pricing', () => {
+  const log = workspace.slice(workspace.indexOf('function JobHoursLog('), workspace.indexOf('function ContractorDetail('));
+  assert.match(workspace, /<JobHoursLog invoice=\{invoice\}/);
+  assert.match(log, /\/work-log`\)/);
+  assert.match(log, /\/work-log\/\$\{encodeURIComponent\(entry\.id\)\}`/);
+  assert.match(log, /validateDate\(dates\[entry\.id\]/);
+  assert.match(log, /Retry work log/);
+  assert.match(log, /does not affect billing/);
 });
 
 test('Materials and Other share compact contractor actions and materials show only the amount', () => {

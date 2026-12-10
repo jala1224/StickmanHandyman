@@ -1453,6 +1453,16 @@ input[type="number"] {
     box-sizing: border-box;
 }
 
+.contractor-payout-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-wrap: anywhere;
+}
+
+.contractor-payout-row button {
+    grid-column: 1 / -1;
+    justify-self: start;
+}
+
 .invoice-contractor-row {
     grid-template-columns: minmax(150px, 1fr) minmax(110px, 0.7fr) auto auto auto;
 }

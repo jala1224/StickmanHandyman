@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import { ActivityIndicator, Alert, AppState, Keyboard, NativeModules, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, AppState, Easing, Keyboard, NativeModules, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
@@ -15,7 +15,7 @@ import { Slot, usePathname } from 'expo-router';
 import { ApiError, assertStripePaymentUrl, createApi, isPayable } from './src/api';
 import type { RequestOptions } from './src/api';
 import type { Client, Contract, ContractorRecords, Invoice, Session, Snapshot, Summary } from './src/models';
-import { readBiometricCredential, readSession, showLoadingScreen, trackBiometricForeground, waitForBiometricPromptReturn } from './src/session';
+import { createBiometricGrace, readBiometricCredential, readSession, showLoadingScreen, trackBiometricForeground, waitForBiometricPromptReturn } from './src/session';
 import AdminWorkspace from './src/admin-workspace';
 import { adminSections, invoicePdfDownloadName, pdfShareFilename } from './src/admin-data';
 
@@ -56,6 +56,7 @@ function useAdminContent() {
   const [autoUnlockPending, setAutoUnlockPending] = useState(false);
   const [unlockFailed, setUnlockFailed] = useState(false);
   const unlockRunning = useRef(false);
+  const biometricGrace = useRef(createBiometricGrace());
   const biometricTokenRef = useRef<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -71,6 +72,7 @@ function useAdminContent() {
   function lock(value: boolean) { if (value) Keyboard.dismiss(); lockedRef.current = value; setLocked(value); }
   async function clearSession() {
     refreshSequence.current += 1;
+    biometricGrace.current.clear();
     setAutoUnlockPending(false);
     biometricTokenRef.current = null;
     acceptSession(null); setSnapshot(null); setPassword('');
@@ -82,12 +84,14 @@ function useAdminContent() {
   }
   async function expireSession() {
     refreshSequence.current += 1;
+    const backgroundResumePending = biometricGrace.current.hasPendingResume();
+    biometricGrace.current.clear();
     biometricTokenRef.current = null;
     sessionRef.current = null;
     setPassword('');
     if (!biometricEnabled) { setSession(null); setSnapshot(null); }
     if (biometricEnabled) {
-      if (!lockedRef.current) setAutoUnlockPending(true);
+      if (!lockedRef.current || backgroundResumePending) setAutoUnlockPending(true);
       lock(true);
     }
     else lock(false);
@@ -162,9 +166,19 @@ function useAdminContent() {
     const subscription = AppState.addEventListener('change', state => {
       setForegroundActive(state === 'active');
       if (biometricEnabled && state === 'background') {
-        biometricTokenRef.current = null;
+        const resumeWithoutScan = biometricGrace.current.background(!lockedRef.current, unlockRunning.current, sessionRef.current, Date.now());
+        if (!resumeWithoutScan) biometricTokenRef.current = null;
         lock(true);
-        if (!unlockRunning.current) setAutoUnlockPending(true);
+        if (!unlockRunning.current) setAutoUnlockPending(!resumeWithoutScan);
+      } else if (biometricEnabled && state === 'active') {
+        const resume = biometricGrace.current.foreground(sessionRef.current, Date.now());
+        if (resume === 'resume') {
+          setAutoUnlockPending(false);
+          lock(false);
+        } else if (resume === 'authenticate') {
+          biometricTokenRef.current = null;
+          setAutoUnlockPending(true);
+        }
       }
     });
     setForegroundActive(AppState.currentState === 'active');
@@ -183,6 +197,7 @@ function useAdminContent() {
       }
       const result = await LocalAuthentication.authenticateAsync({ promptMessage: 'Enable biometric unlock', disableDeviceFallback: true });
       if (!result.success) throw new Error(`Biometric setup was not completed (${result.error}).`);
+      const authenticatedAt = Date.now();
       if (sessionRef.current?.token !== active.token || active.expiresAt <= Date.now()) throw new Error('Sign in again before enabling biometric unlock.');
       if (!await waitForBiometricPromptReturn(AppState) || AppState.currentState !== 'active') throw new Error('Keep the app open and try enabling Face ID again.');
       foreground = trackBiometricForeground(AppState);
@@ -203,6 +218,7 @@ function useAdminContent() {
       try { await SecureStore.deleteItemAsync(SESSION_KEY); }
       finally {
         if (!await foreground.waitForActive() || !foreground.isActive()) { biometricTokenRef.current = null; lock(true); setAutoUnlockPending(true); }
+        else biometricGrace.current.authenticated(authenticatedAt);
       }
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Unable to enable biometric unlock.'); }
     finally { foreground?.dispose(); setBusy(false); }
@@ -211,6 +227,7 @@ function useAdminContent() {
   async function unlockSession() {
     if (unlockRunning.current || !lockedRef.current || AppState.currentState !== 'active') return;
     unlockRunning.current = true;
+    biometricGrace.current.clear();
     setAutoUnlockPending(false);
     setUnlockFailed(false);
     let foreground: ReturnType<typeof trackBiometricForeground> | undefined;
@@ -219,6 +236,7 @@ function useAdminContent() {
       if (isExpoGo) throw new Error('Open the installed native app to use biometric unlock, or sign in with your password.');
       const stored = await SecureStore.getItemAsync(BIOMETRIC_SESSION_KEY, biometricOptions);
       if (!stored) throw new Error('Your saved biometric session is unavailable. Sign in with your password again.');
+      const authenticatedAt = Date.now();
       const credential = readBiometricCredential(stored, API_ORIGIN);
       const legacy = credential ? null : readSession(stored, API_ORIGIN);
       if (!credential && !legacy) throw new Error('Your session expired. Sign in with your password again.');
@@ -255,6 +273,7 @@ function useAdminContent() {
         biometricTokenRef.current = enrolled.token;
       }
       if (session && session.admin.id !== value.admin.id) setSnapshot(null);
+      biometricGrace.current.authenticated(authenticatedAt);
       lock(false); acceptSession(value);
     } catch (failure) {
       setUnlockFailed(true);
@@ -354,7 +373,10 @@ function useAdminContent() {
   let cover: ReactNode = null;
   if (showLoadingScreen(starting, locked, autoUnlockPending, unlockRunning.current)) {
     cover = <View style={styles.launch} accessibilityRole="progressbar" accessibilityLabel="Loading Stickman Handyman">
-      <StatusBar style="dark" /><Image source={require('./assets/logo.png')} style={styles.launchLogo} contentFit="contain" />
+      <StatusBar style="dark" /><View style={styles.launchLogo}>
+        <Image source={require('./assets/logo.png')} style={StyleSheet.absoluteFill} contentFit="contain" />
+        <LoadingRing />
+      </View>
     </View>;
   } else if (locked) cover = <SafeAreaView style={styles.screen}><View style={styles.login}>
     {brand}<Text style={styles.loginTitle}>Unlock admin access</Text>
@@ -380,7 +402,7 @@ function useAdminContent() {
     signOut={() => Alert.alert('Sign out?', session.admin.email, [{ text: 'Cancel', style: 'cancel' }, { text: 'Sign out', onPress: () => { void signOut(); } }])}
     shareDocument={sharePdf} uploadDocument={uploadPdf}
     settings={<><Text style={styles.caption}>{API_ORIGIN === 'https://api.stickman-handyman.com' ? 'LIVE ACCOUNT' : 'TEST ACCOUNT'}</Text>
-      <Action label={biometricEnabled ? 'Lock app' : 'Enable Face ID / Touch ID'} icon="lock-closed-outline" secondary disabled={busy} onPress={() => { if (biometricEnabled) lock(true); else void enableBiometrics(); }} />
+      <Action label={biometricEnabled ? 'Lock app' : 'Enable Face ID / Touch ID'} icon="lock-closed-outline" secondary disabled={busy} onPress={() => { if (biometricEnabled) { biometricGrace.current.clear(); lock(true); } else void enableBiometrics(); }} />
       <Text style={styles.detail}>Tap to Pay: {terminalEnabled ? 'Open an unpaid invoice to connect and collect payment.' : 'Requires an entitled native build and Stripe Terminal setup.'}</Text></>}
     invoiceActions={invoice => <>
       <Action label="Share invoice PDF" icon="document-attach-outline" secondary disabled={busy} onPress={() => { void shareInvoicePdf(invoice); }} />
@@ -390,6 +412,16 @@ function useAdminContent() {
       </Suspense> : tapToPayEnabled && isPayable(invoice) ? <Action label="Tap to Pay on iPhone" icon="card-outline" secondary disabled={busy} onPress={() => Alert.alert('Tap to Pay requires a native build', 'Open the entitled iPhone development build with Tap to Pay enabled and Stripe Terminal configured. Expo Go cannot collect contactless payments. You can share this invoice’s Stripe payment link in the meantime.')} /> : null}
       {busy ? <ActivityIndicator style={styles.loading} /> : null}
     </>} /></View> : null}{cover}</View>;
+}
+
+function LoadingRing() {
+    const rotation = useRef(new Animated.Value(0)).current;
+    useEffect(() => {
+      const animation = Animated.loop(Animated.timing(rotation, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true, isInteraction: false }));
+      animation.start();
+      return () => animation.stop();
+    }, [rotation]);
+    return <Animated.View style={[styles.launchSpinner, { transform: [{ rotate: rotation.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }]} />;
 }
 
 export function AdminScreen() { return useContext(AdminContent); }
@@ -404,6 +436,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#f6f6f6' },
   launch: { flex: 1, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   launchLogo: { width: 200, height: 204 },
+  launchSpinner: { position: 'absolute', top: 222, alignSelf: 'center', width: 22, height: 22, borderWidth: 2, borderColor: '#000', borderTopColor: 'transparent', borderRadius: 11 },
   brandName: { fontSize: 17, fontWeight: '700', color: '#202020' }, caption: { fontSize: 10, color: '#777', marginTop: 4 },
   login: { flexGrow: 1, padding: 26, justifyContent: 'center' }, loginTitle: { fontSize: 28, fontWeight: '700', marginTop: 40, marginBottom: 24, color: '#202020' },
   label: { fontSize: 13, fontWeight: '600', marginBottom: 8, color: '#444' }, input: { minHeight: 50, backgroundColor: '#fff', borderWidth: 1, borderColor: '#d3d3d3', borderRadius: 6, padding: 12, fontSize: 16, marginBottom: 20, color: '#202020' },

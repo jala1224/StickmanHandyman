@@ -22,7 +22,7 @@ function createOwnerContractor() {
 
 function loadData() {
   if (!existsSync(dataPath)) {
-    return { contractors: [createOwnerContractor()], timeEntries: [], ongoingJobs: [], invoiceHours: [], paymentTransactions: [] };
+    return { contractors: [createOwnerContractor()], timeEntries: [], ongoingJobs: [], invoiceHours: [], paymentTransactions: [], ongoingJobHoursLog: [] };
   }
 
   const data = JSON.parse(readFileSync(dataPath, 'utf8'));
@@ -61,6 +61,7 @@ function loadData() {
     ongoingJobs,
     invoiceHours: Array.from(mergedInvoiceHours.values()),
     paymentTransactions,
+    ongoingJobHoursLog: Array.isArray(data.ongoingJobHoursLog) ? data.ongoingJobHoursLog : [],
   };
 }
 
@@ -70,11 +71,12 @@ let timeEntries = data.timeEntries;
 let ongoingJobs = data.ongoingJobs;
 let invoiceHours = data.invoiceHours;
 let paymentTransactions = data.paymentTransactions;
+let ongoingJobHoursLog = data.ongoingJobHoursLog;
 
 function persistData() {
   mkdirSync(dataDir, { recursive: true });
   const temporaryPath = `${dataPath}.${process.pid}.tmp`;
-  writeFileSync(temporaryPath, JSON.stringify({ contractors, timeEntries, ongoingJobs, invoiceHours, paymentTransactions }, null, 2));
+  writeFileSync(temporaryPath, JSON.stringify({ contractors, timeEntries, ongoingJobs, invoiceHours, paymentTransactions, ongoingJobHoursLog }, null, 2));
   renameSync(temporaryPath, dataPath);
 }
 
@@ -266,30 +268,75 @@ export function getOngoingJobById(jobId) {
   return ongoingJobs.find((job) => job.id === jobId) ?? null;
 }
 
-export function createOngoingJob(job) {
+function logOngoingHoursChange(jobId, previousHours, nextHours, date) {
+  const previous = new Map((previousHours || []).map(entry => [entry.contractorId, entry]));
+  const next = new Map((nextHours || []).map(entry => [entry.contractorId, entry]));
+  const changes = Array.from(new Set([...previous.keys(), ...next.keys()]), contractorId => {
+    const before = previous.get(contractorId);
+    const after = next.get(contractorId);
+    const previousTotal = Number(before?.hours || 0);
+    const total = Number(after?.hours || 0);
+    return {
+      contractorId,
+      contractorName: after?.contractorName || before?.contractorName || getContractorById(contractorId)?.name || 'Contractor',
+      previousHours: previousTotal,
+      hours: total,
+      changeHours: total - previousTotal,
+    };
+  }).filter(entry => entry.changeHours !== 0);
+  if (changes.length) ongoingJobHoursLog.push({ id: `job_hours_${randomUUID()}`, jobId, date, recordedAt: new Date().toISOString(), changes });
+}
+
+export function getOngoingJobHoursLog(jobId) {
+  return ongoingJobHoursLog.filter(entry => entry.jobId === jobId);
+}
+
+export function updateOngoingJobHoursLogDate(jobId, entryId, date) {
+  const entry = ongoingJobHoursLog.find(item => item.jobId === jobId && item.id === entryId);
+  if (!entry) return null;
+  entry.date = date;
+  entry.updatedAt = new Date().toISOString();
+  persistData();
+  return entry;
+}
+
+export function removeOngoingJobHoursLog(jobId) {
+  const remaining = ongoingJobHoursLog.filter(entry => entry.jobId !== jobId);
+  if (remaining.length === ongoingJobHoursLog.length) return;
+  ongoingJobHoursLog = remaining;
+  persistData();
+}
+
+export function createOngoingJob(job, logDate) {
   ongoingJobs.push(job);
+  logOngoingHoursChange(job.id, [], job.contractorHours, logDate);
   persistData();
   return job;
 }
 
-export function updateOngoingJob(jobId, changes) {
+export function updateOngoingJob(jobId, changes, previousHours, logDate) {
   const job = getOngoingJobById(jobId);
   if (!job) {
     return null;
   }
 
   Object.assign(job, changes, { updatedAt: new Date().toISOString() });
+  if (previousHours) logOngoingHoursChange(jobId, previousHours, job.contractorHours, logDate);
   persistData();
   return job;
 }
 
-export function deleteOngoingJob(jobId) {
+export function deleteOngoingJob(jobId, options = {}) {
   const index = ongoingJobs.findIndex((job) => job.id === jobId);
   if (index < 0) {
     return null;
   }
 
   const [job] = ongoingJobs.splice(index, 1);
+  if (options.previousHours) {
+    logOngoingHoursChange(jobId, options.previousHours, options.nextHours, options.logDate);
+  }
+  if (!options.keepHoursLog) ongoingJobHoursLog = ongoingJobHoursLog.filter(entry => entry.jobId !== jobId);
   persistData();
   return job;
 }
@@ -344,6 +391,12 @@ export function ensureContractorPaymentTransactions(invoice) {
       updatedAt: new Date().toISOString(),
     };
 
+    if (existing?.status === 'paid') {
+      transaction.hours = existing.hours;
+      transaction.payRateCents = existing.payRateCents;
+      transaction.amountCents = existing.amountCents;
+    }
+
     if (existing) {
       Object.assign(existing, transaction);
       updated.push(existing);
@@ -354,7 +407,7 @@ export function ensureContractorPaymentTransactions(invoice) {
   });
 
   const invoicePaymentIds = new Set(paymentEntries.map((entry) => `contractor_payment_${invoice.id}_${entry.contractorId}`));
-  paymentTransactions = paymentTransactions.filter((transaction) => transaction.invoiceId !== invoice.id || invoicePaymentIds.has(transaction.id));
+  paymentTransactions = paymentTransactions.filter((transaction) => transaction.invoiceId !== invoice.id || transaction.status === 'paid' || invoicePaymentIds.has(transaction.id));
   persistData();
   return updated;
 }
@@ -365,6 +418,9 @@ export function updateContractorPaymentStatus(paymentId, isPaid) {
     return null;
   }
 
+  if ((transaction.status === 'paid') === isPaid) {
+    return transaction;
+  }
   transaction.status = isPaid ? 'paid' : 'unpaid';
   transaction.paidAt = isPaid ? new Date().toISOString() : null;
   transaction.updatedAt = new Date().toISOString();

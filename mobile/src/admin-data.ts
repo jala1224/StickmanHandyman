@@ -39,8 +39,35 @@ export const clientName = (clients: Client[], id: string) => clients.find(client
 export const invoiceEditable = (invoice: Invoice) => !['paid', 'void'].includes(invoice.status);
 export const unpaidInvoices = (invoices: Invoice[]) => invoices.filter(invoice => invoiceEditable(invoice) && invoice.status !== 'ongoing' && invoice.amountCents > 0);
 export const ongoingJobs = (invoices: Invoice[]) => invoices.filter(invoice => invoice.status === 'ongoing');
+export function contractorAmountsOwed(snapshot: Snapshot) {
+  const paidInvoiceIds = new Set(snapshot.invoices.filter(invoice => invoice.status === 'paid').map(invoice => invoice.id));
+  const totals = new Map<string, number>();
+  for (const payment of snapshot.payments) {
+    if (payment.status === 'unpaid' && paidInvoiceIds.has(payment.invoiceId)) {
+      totals.set(payment.contractorId, (totals.get(payment.contractorId) || 0) + payment.amountCents);
+    }
+  }
+  return snapshot.contractors.filter(contractor => !contractor.isOwner)
+    .map(contractor => ({ contractor, amountCents: totals.get(contractor.id) || 0 }));
+}
 export function serviceAddresses(client?: Client) {
-  return [...new Set([client?.address, ...(client?.serviceAddresses || []), ...(client?.businesses || []).map(business => business.address)].filter((address): address is string => Boolean(address)))];
+  const addresses: string[] = [];
+  for (const raw of [client?.address, ...(client?.serviceAddresses || []), ...(client?.businesses || []).map(business => business.address)]) {
+    const address = raw?.trim();
+    if (address && !addresses.some(existing => existing.toLocaleLowerCase() === address.toLocaleLowerCase())) addresses.push(address);
+  }
+  return addresses;
+}
+export function invoiceAddressState(client: Client | undefined, address: string, invoice?: Invoice) {
+  const addresses = serviceAddresses(client);
+  const original = invoice && client && accountId(invoice) === client.id ? invoice.serviceAddress?.trim() || '' : '';
+  const hasAdditionalSavedAddress = Boolean(original && !addresses.some(value => value.toLocaleLowerCase() === original.toLocaleLowerCase()));
+  const showSelector = Boolean(client && (addresses.length > 1 || hasAdditionalSavedAddress || (!client.address?.trim() && addresses.length)));
+  return {
+    showSelector,
+    serviceAddress: showSelector || original ? address.trim() : '',
+    effectiveAddress: address.trim() || client?.address?.trim() || '',
+  };
 }
 export function matchingContracts(contracts: Contract[], clientId: string, address: string, date: string) {
   const normalize = (value: string) => value.trim().toLocaleLowerCase();
